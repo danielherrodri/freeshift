@@ -1,0 +1,54 @@
+name: release
+# Publishes the sandbox image to GitHub Container Registry for each version tag:
+#   ghcr.io/<owner>/freeshift-worker:<version> and :latest
+# Create the release (and its tag, e.g. v0.1.0) in the GitHub UI; this runs on the tag.
+# To publish an existing tag again, run it by hand from the Actions tab.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to publish, e.g. v0.1.0"
+        required: true
+permissions:
+  contents: read
+  packages: write
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - name: image name and version
+        id: meta
+        run: |
+          owner="$(echo "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')"
+          echo "image=ghcr.io/${owner}/freeshift-worker" >> "$GITHUB_OUTPUT"
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+      - name: tests
+        run: |
+          bash tests/test_runner.sh
+          python3 -m unittest discover -s tests
+          bash tests/e2e.sh
+      - name: build
+        run: |
+          docker build -f docker/Dockerfile.worker \
+            --label "org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" \
+            --label "org.opencontainers.image.version=${{ steps.meta.outputs.version }}" \
+            --label "org.opencontainers.image.licenses=MIT" \
+            -t freeshift-worker:latest .
+      - name: end to end in Docker mode
+        run: bash tests/e2e-docker.sh
+      - name: push to ghcr.io
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "$GH_TOKEN" | docker login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin
+          for t in "${{ steps.meta.outputs.version }}" latest; do
+            docker tag freeshift-worker:latest "${{ steps.meta.outputs.image }}:$t"
+            docker push "${{ steps.meta.outputs.image }}:$t"
+          done
