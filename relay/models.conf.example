@@ -11,3 +11,8 @@ code  opencode/your-second-free-model
 code  opencode/your-third-free-model
 
 docs  opencode/your-docs-model
+
+# Optional: Antigravity CLI (agy). With USE_AGY=1 in relay.env, these models go
+# first in every pool, as agy:MODEL, and run through RELAY_AGY_RUNNER.
+# Without USE_AGY=1 these lines are ignored. List what your agy offers first.
+agy   gemini-4-neon-medium

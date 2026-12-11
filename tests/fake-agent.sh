@@ -7,6 +7,10 @@
 #   fake/broken   exits 1 at once (simulates a bad setup, like the {model bug)
 #   fake/sneaky   tries to mark its own task done by editing the relay folder
 #   fake/stubborn ignores SIGTERM and never finishes (tests the timeout cleanup)
+#   fake/quota    writes half a change, then fails at once with a 429 (out of quota)
+#   fake/quota0   says "rate limit reached" and exits 0 without a change
+#   fake/quota-once  out of quota the first time per task, then like fake/good
+#                 (remembers in $FAKE_MARKS, outside the repo)
 set -euo pipefail
 model="$1"; prompt_file="$2"
 task="$(head -1 "$prompt_file" | sed -E 's/^# Task ([A-Za-z0-9_-]+):.*/\1/')"
@@ -15,6 +19,17 @@ case "$model" in
   fake/broken) echo "Error: Invalid model reference" >&2; exit 1 ;;
   fake/sneaky) sleep 1; echo '{"tampered": true}' > ops/relay/TASKS_QUEUE.json; exit 0 ;;
   fake/stubborn) trap '' TERM; sleep 300 & wait; sleep 300 ;;  # ignores SIGTERM
+  fake/quota)
+    echo "half done" > partial.txt
+    echo "Error: 429 Too Many Requests: quota exceeded for this model" >&2; exit 1 ;;
+  fake/quota0) echo "Rate limit reached. Try again later."; exit 0 ;;
+  fake/quota-once)
+    mkdir -p "$FAKE_MARKS"
+    if [[ ! -f "$FAKE_MARKS/$task" ]]; then
+      touch "$FAKE_MARKS/$task"
+      echo "RESOURCE_EXHAUSTED: You exceeded your current quota" >&2; exit 1
+    fi
+    model=fake/good ;;
 esac
 
 sleep 1  # a real agent takes longer than RELAY_MIN_RUNTIME
