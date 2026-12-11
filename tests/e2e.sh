@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # End-to-end test: a throwaway repo, a fake agent, no Docker, no network.
 # Checks: fallback to the next model, verify gate, dependency order, agent
-# self-commits folded, relay folder protected, and the circuit breaker.
+# self-commits folded, relay folder protected, the circuit breaker, out-of-quota
+# fallback, wait and hand-over to the next run, and the optional agy agent.
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SRC="$(cd "$HERE/.." && pwd)"
@@ -11,7 +12,7 @@ pass() { printf 'ok   %s\n' "$*"; }
 fail() { printf 'FAIL %s\n' "$*"; exit 1; }
 
 make_project() {
-  local dir="$1" models="$2"
+  local dir="$1" models="$2" extra_env="${3:-}"
   mkdir -p "$dir/ops"
   git -C "$dir" init -q -b main
   cp -R "$SRC/relay" "$dir/ops/relay"
@@ -41,6 +42,8 @@ SANDBOX=0
 RELAY_SLEEP=0
 RELAY_MIN_RUNTIME=1
 RELAY_MAX_INFRA_FAILS=2
+export FAKE_MARKS='$dir.marks'
+$extra_env
 EOF
   git -C "$dir" add -A
   git -C "$dir" -c user.name=t -c user.email=t@t commit -qm init
@@ -83,5 +86,73 @@ grep -q "circuit breaker" "$WORK/run2.log" || { cat "$WORK/run2.log"; fail "no b
 summary="$(python3 "$WORK/proj2-relay/ops/relay/queue.py" summary | head -1)"
 [[ "$summary" == "pending=4 running=0 done=0 blocked=0 skipped=0" ]] || fail "breaker blamed tasks: $summary"
 pass "circuit breaker stops the run without blocking tasks"
+
+# --- 3. Out of quota: next model, no attempt spent, breaker not tripped ----
+P3="$WORK/proj3"
+make_project "$P3" 'code fake/quota\ncode fake/quota0\ncode fake/good\ndocs fake/good\n'
+sed -i 's/"max_attempts": 3/"max_attempts": 1/' "$P3/ops/relay/TASKS_QUEUE.json"
+git -C "$P3" -c user.name=t -c user.email=t@t commit -qam "one attempt per task"
+(cd "$P3" && bash ops/relay/bootstrap.sh --dest "$WORK/proj3-relay" >/dev/null)
+R3="$WORK/proj3-relay"
+(cd "$R3" && bash ops/relay/watchdog.sh) 2>"$WORK/run3.log" || { cat "$WORK/run3.log"; fail "watchdog run 3"; }
+summary="$(python3 "$R3/ops/relay/queue.py" summary | head -1)"
+[[ "$summary" == "pending=1 running=0 done=3 blocked=0 skipped=0" ]] || { cat "$WORK/run3.log"; fail "quota run: $summary"; }
+grep -q "fake/quota is out of quota" "$WORK/run3.log" || fail "429 not seen as out of quota"
+grep -q "fake/quota0 made no changes and reported it is out of quota" "$WORK/run3.log" || fail "exit-0 quota message not seen"
+if grep -q "circuit breaker" "$WORK/run3.log"; then fail "quota errors tripped the circuit breaker"; fi
+pass "out of quota passes the task to the next model without spending its one attempt"
+grep -q "half done" "$R3"/ops/relay/state/partial/T01-*.patch || fail "partial work not saved"
+[[ ! -e "$R3/partial.txt" ]] || fail "partial work leaked into the clone"
+pass "partial work saved as a patch, retry starts from the clean commit"
+
+# --- 4. Whole pool out of quota: wait, then retry the same task -----------
+P4="$WORK/proj4"
+make_project "$P4" 'code fake/quota-once\ndocs fake/good\n' 'RELAY_QUOTA_BACKOFF=1'
+(cd "$P4" && bash ops/relay/bootstrap.sh --dest "$WORK/proj4-relay" >/dev/null)
+R4="$WORK/proj4-relay"
+(cd "$R4" && bash ops/relay/watchdog.sh) 2>"$WORK/run4.log" || { cat "$WORK/run4.log"; fail "watchdog run 4"; }
+summary="$(python3 "$R4/ops/relay/queue.py" summary | head -1)"
+[[ "$summary" == "pending=1 running=0 done=3 blocked=0 skipped=0" ]] || { cat "$WORK/run4.log"; fail "wait run: $summary"; }
+grep -q "out of quota; waiting 1s (wait 1/4)" "$WORK/run4.log" || fail "no wait when the whole pool was out of quota"
+pass "whole pool out of quota: waits, then the same task is done"
+
+# --- 5. Quota never comes back: task left pending for the next run --------
+P5="$WORK/proj5"
+make_project "$P5" 'code fake/quota\ndocs fake/good\n' $'RELAY_QUOTA_BACKOFF=1\nRELAY_QUOTA_MAX_WAITS=1'
+(cd "$P5" && bash ops/relay/bootstrap.sh --dest "$WORK/proj5-relay" >/dev/null)
+R5="$WORK/proj5-relay"
+rc=0; (cd "$R5" && bash ops/relay/watchdog.sh) 2>"$WORK/run5.log" || rc=$?
+[[ $rc -eq 75 ]] || { cat "$WORK/run5.log"; fail "expected exit 75, got $rc"; }
+summary="$(python3 "$R5/ops/relay/queue.py" summary | head -1)"
+[[ "$summary" == "pending=4 running=0 done=0 blocked=0 skipped=0" ]] || fail "quota run blamed tasks: $summary"
+grep -q '"note": "out of quota in pool' "$R5/ops/relay/state/status.json" || fail "no quota note on the task"
+[[ -z "$(git -C "$R5" status --porcelain)" ]] || fail "clone left dirty after quota stop"
+pass "quota that never comes back leaves the task pending, not blocked"
+
+# --- 6. agy, optional, first in the pool ----------------------------------
+mkdir -p "$WORK/bin"
+cat > "$WORK/bin/agy" <<AGY
+#!/usr/bin/env bash
+# fake agy: agy -p PROMPT --model MODEL --dangerously-skip-permissions
+set -euo pipefail
+prompt="" model=""
+while [[ \$# -gt 0 ]]; do
+  case "\$1" in -p) prompt="\$2"; shift 2 ;; --model) model="\$2"; shift 2 ;; *) shift ;; esac
+done
+f="\$(mktemp)"; printf '%s\n' "\$prompt" > "\$f"
+exec bash $HERE/fake-agent.sh "fake/\$model" "\$f"
+AGY
+chmod +x "$WORK/bin/agy"
+P6="$WORK/proj6"
+make_project "$P6" 'code fake/wrong\ndocs fake/wrong\nagy good\n' "USE_AGY=1
+export PATH='$WORK/bin':\$PATH"
+(cd "$P6" && bash ops/relay/bootstrap.sh --dest "$WORK/proj6-relay" >/dev/null)
+R6="$WORK/proj6-relay"
+(cd "$R6" && bash ops/relay/watchdog.sh) 2>"$WORK/run6.log" || { cat "$WORK/run6.log"; fail "watchdog run 6"; }
+summary="$(python3 "$R6/ops/relay/queue.py" summary | head -1)"
+[[ "$summary" == "pending=1 running=0 done=3 blocked=0 skipped=0" ]] || { cat "$WORK/run6.log"; fail "agy run: $summary"; }
+grep -q "T01 attempt 1/3 with agy:good" "$WORK/run6.log" || fail "agy was not tried first"
+git -C "$R6" log -1 --format=%b | grep -q "Model: agy:good" || fail "commit does not name agy"
+pass "USE_AGY=1 puts agy first in every pool"
 
 echo "all e2e checks passed"

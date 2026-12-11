@@ -46,6 +46,20 @@ restore() {
   git -C "$ROOT" clean -fdq   # untracked only; ignored files (state/, relay.env) stay
 }
 
+# Keep what an attempt left before it is thrown away (out of quota mid-task),
+# as a patch outside the agent's reach. The retry still starts from the last
+# clean commit; the patch is only there for you to read or apply by hand.
+save_partial() {
+  local base="$1" out="$2"
+  git -C "$ROOT" add -A
+  if ! git -C "$ROOT" diff --cached --quiet "$base"; then
+    mkdir -p "$(dirname "$out")"
+    git -C "$ROOT" diff --cached --binary "$base" >"$out"
+    log "partial work saved to ${out#"$ROOT"/}"
+  fi
+  git -C "$ROOT" reset -q
+}
+
 # Returns 0 when the staged change touches the relay folder (not allowed).
 touches_relay() {
   git -C "$ROOT" diff --cached --name-only | grep -q "^$REL_RELAY/"
@@ -72,20 +86,64 @@ run_task() {
   queue mark "$tid" running
   log "== $tid ($title) pool=$pool attempts<=$max_attempts"
 
-  local attempt model inner cmd vcmd cname logf t0 elapsed rc vrc
+  local attempt model inner cmd vcmd cname logf t0 elapsed rc vrc k pick try=0 quota_waits=0
+  local -A quota_out=()   # models out of quota since the last wait
   for ((attempt = 1; attempt <= max_attempts; attempt++)); do
-    model="${models[$(((attempt - 1) % ${#models[@]}))]}"
-    logf="$STATE_DIR/logs/$tid-$attempt-${model//\//_}.log"
-    inner="$(render_runner "$model" "$(cat "$prompt_host")" "$prompt_arg")" \
-      || die "RELAY_RUNNER template is broken; run doctor.sh"
-    cname="freeshift-$$-$tid-$attempt"
-    cmd="$(sandbox_wrap "$inner" "$prompt_host" "$cname")"
+    # First model in rotation that still has quota.
+    model=""
+    for ((k = 0; k < ${#models[@]}; k++)); do
+      pick="${models[$(((attempt - 1 + k) % ${#models[@]}))]}"
+      if [[ -z "${quota_out[$pick]:-}" ]]; then model="$pick"; break; fi
+    done
+    if [[ -z "$model" ]]; then
+      quota_waits=$((quota_waits + 1))
+      if ((quota_waits > RELAY_QUOTA_MAX_WAITS)) \
+        || (($(date +%s) + RELAY_QUOTA_BACKOFF - START_TS > RELAY_MAX_HOURS * 3600)); then
+        queue mark "$tid" pending --note "out of quota in pool '$pool'; retry in the next run"
+        log "$tid: every model in pool '$pool' is out of quota; task left pending"
+        STOP_REASON="out of quota in pool '$pool'; $tid left pending for the next run"
+        exit 75
+      fi
+      log "$tid: every model in pool '$pool' is out of quota; waiting ${RELAY_QUOTA_BACKOFF}s (wait $quota_waits/$RELAY_QUOTA_MAX_WAITS)"
+      notify "freeshift: $tid waiting ${RELAY_QUOTA_BACKOFF}s for quota (pool $pool)"
+      sleep "$RELAY_QUOTA_BACKOFF"
+      quota_out=()
+      ((attempt--)) || true
+      continue
+    fi
+
+    try=$((try + 1))
+    logf="$STATE_DIR/logs/$tid-$attempt-${model//[\/:]/_}.log"
+    [[ -f "$logf" ]] && logf="$STATE_DIR/logs/$tid-$attempt-${model//[\/:]/_}-$try.log"
+    if is_agy "$model" && [[ "$AGY_SANDBOX" != "1" ]]; then
+      inner="$(render_attempt "$model" "$(cat "$prompt_host")" "$prompt_host")" \
+        || die "RELAY_AGY_RUNNER template is broken; run doctor.sh"
+      cname="freeshift-$$-$tid-$try"
+      cmd="$(SANDBOX=0 sandbox_wrap "$inner")"
+    else
+      inner="$(render_attempt "$model" "$(cat "$prompt_host")" "$prompt_arg")" \
+        || die "runner template is broken; run doctor.sh"
+      cname="freeshift-$$-$tid-$try"
+      cmd="$(sandbox_wrap "$inner" "$prompt_host" "$cname")"
+    fi
 
     log "$tid attempt $attempt/$max_attempts with $model"
     t0=$(date +%s)
     if timeout --kill-after=30 "$RELAY_TASK_TIMEOUT" bash -c "$cmd" >"$logf" 2>&1; then rc=0; else rc=$?; fi
     sandbox_kill "$cname"   # a stubborn agent survives `timeout`; stop it before touching /work
     elapsed=$(($(date +%s) - t0))
+
+    # Out of quota is not a failure: next model, same attempt, clean tree.
+    if [[ $rc -ne 0 ]] && is_quota_error "$logf" "$rc"; then
+      queue mark "$tid" running --model "$model" --note "$model out of quota"
+      log "$tid: $model is out of quota (exit $rc); not counted as a failure"
+      save_partial "$base" "$STATE_DIR/partial/$tid-$try-${model//[\/:]/_}.patch"
+      restore "$base"
+      INFRA_FAILS=0   # it reached the provider: the setup works
+      quota_out[$model]=1
+      ((attempt--)) || true
+      continue
+    fi
     queue mark "$tid" running --attempt --model "$model"
 
     # Circuit breaker: a model that dies in a second did not try, the setup is broken.
@@ -113,6 +171,13 @@ run_task() {
     git -C "$ROOT" reset --soft -q "$base"
     git -C "$ROOT" add -A
     if git -C "$ROOT" diff --cached --quiet; then
+      # Some CLIs print the quota error and still exit 0.
+      if is_quota_error "$logf" "$rc"; then
+        log "$tid: $model made no changes and reported it is out of quota; not counted as a failure"
+        restore "$base"; quota_out[$model]=1
+        ((attempt--)) || true
+        continue
+      fi
       log "$tid: $model made no changes"
       restore "$base"; continue
     fi

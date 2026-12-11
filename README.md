@@ -23,6 +23,9 @@ and others. freeshift is deliberately smaller and stricter:
   Built for the free models in OpenCode, but any CLI works (Claude Code, Codex, Aider).
 - **Your tests decide.** A change is committed only if `verify_cmd` passes. Otherwise it is thrown away.
   The tests run in the sandbox too, because the agent may have written them.
+- **Out of quota is not a failure.** A 429 or "quota exceeded" passes the task to the next
+  model without spending an attempt. If the whole pool is out, the relay waits and tries
+  again; if the quota does not come back, the task stays pending for the next run.
 - **Circuit breaker.** If models start dying in one second (a broken setup, an expired login),
   the run stops instead of marking your whole queue as failed.
 - **Agents can't grade themselves.** The queue is frozen at start, the status file is hidden
@@ -119,6 +122,9 @@ Everything is in `relay.env` (git-ignored, no secrets). The important ones:
 | `RELAY_TASK_TIMEOUT` / `VERIFY_TIMEOUT` | 1800 / 900 s | Per attempt. |
 | `RELAY_MAX_HOURS` / `RELAY_MAX_TASKS` | 10 / 0 | Budget for one run. |
 | `RELAY_MIN_RUNTIME` / `RELAY_MAX_INFRA_FAILS` | 5 s / 3 | Circuit breaker. |
+| `RELAY_QUOTA_BACKOFF` / `RELAY_QUOTA_MAX_WAITS` | 900 s / 4 | Wait when the whole pool is out of quota, and how many waits per task before it is left pending. |
+| `RELAY_QUOTA_RE` | 429, rate limit, quota... | Extended regex (case-insensitive) searched in the last `RELAY_QUOTA_TAIL` (40) lines of a failed attempt. |
+| `USE_AGY` / `AGY_SANDBOX` | 0 / 0 | 1 = Antigravity's `agy` goes first in every pool (see below). |
 | `SANDBOX` | 1 | 0 runs the agent on the host. Not recommended. |
 | `SANDBOX_MOUNTS` / `SANDBOX_PASS_ENV` | empty | Agent login data and the env var **names** the agent may see. |
 | `RELAY_AUTO_PR` / `RELAY_PR_BASE` | 0 / main | Push and open a draft PR when the run ends. |
@@ -131,6 +137,47 @@ RELAY_RUNNER='claude -p {prompt} --model {model}'
 RELAY_RUNNER='codex exec -m {model} {prompt}'
 RELAY_RUNNER='aider --model {model} --message-file {prompt_file} --yes-always'
 ```
+
+## Out of quota
+
+Free models run out of quota, often in the middle of the night. When an attempt fails
+and its log ends with a quota message (`429`, `rate limit`, `quota exceeded`,
+`RESOURCE_EXHAUSTED`... see `RELAY_QUOTA_RE`), freeshift:
+
+1. Does not count it as a failure: no attempt is spent and the circuit breaker is not touched.
+2. Saves what the agent had written as a patch in `state/partial/`, puts the clone back
+   on the last clean commit and gives the task to the next model in the pool.
+3. When every model in the pool is out of quota, waits `RELAY_QUOTA_BACKOFF` seconds and
+   tries the same task again from that clean commit.
+4. After `RELAY_QUOTA_MAX_WAITS` waits (or when the next wait would go past
+   `RELAY_MAX_HOURS`), leaves the task `pending`, not `blocked`, and stops the run with
+   exit code 75. Start the watchdog again later and it picks the task up.
+
+A timeout is not a quota error: that model did run, so the attempt counts.
+Some CLIs print the quota error and exit 0 without a change; that counts as out of quota too.
+
+## Antigravity CLI (agy), optional
+
+Put your `agy` models in `models.conf` and turn it on in `relay.env`:
+
+```bash
+# models.conf
+agy   gemini-4-neon-medium
+# relay.env
+USE_AGY=1
+```
+
+Every pool then starts with `agy:<model>`, and the rest of the pool takes over when agy
+fails, refuses or is out of quota. agy runs through its own template:
+
+```bash
+RELAY_AGY_RUNNER='agy -p {prompt} --model {model} --dangerously-skip-permissions'
+```
+
+The sandbox image has no agy, so by default agy runs **on the host**, in the relay
+clone, with your user's permissions (`AGY_SANDBOX=0`): the same trust as `SANDBOX=0`.
+`verify_cmd` still runs in the sandbox. If you build an image with agy and mount its
+login, set `AGY_SANDBOX=1`. `doctor.sh` checks the agy lines, the template and the binary.
 
 ## Alerts (optional)
 
@@ -153,6 +200,7 @@ passed into the container (`doctor.sh` fails if you try).
 | A stuck agent keeps running | Every container is named and removed after its attempt; leftovers from a crash are removed at start. |
 | Bad change slips in | Kept only if `verify_cmd` passes; one commit per task, easy to revert. |
 | A broken setup burns the queue | Circuit breaker stops the run and blames no task. |
+| Quota runs out at 3 a.m. | Next model, then a wait; in the end the task stays pending, never blocked. |
 
 Docker is isolation, not a security boundary against a determined attacker.
 Run it on a VPS that holds nothing you can't lose, with a model you trust with your code.
@@ -176,6 +224,10 @@ then `queue.py unblock <task>` and start the watchdog again.
 **The run stopped with "circuit breaker".** Something outside the tasks is broken:
 the agent login expired, the image lacks the CLI, the model list changed.
 Run `doctor.sh`, then start again. No task was marked as failed.
+
+**The run stopped with "out of quota".** Every model in a pool kept answering with a
+quota error. The task is still `pending`; start the watchdog again when the quota is
+back, or add models to that pool. What the agent had written is in `state/partial/`.
 
 ## Tests
 

@@ -24,6 +24,9 @@ y otras. freeshift es a propósito más chico y más estricto:
   Pensado para los modelos gratuitos de OpenCode, pero sirve con cualquier CLI (Claude Code, Codex, Aider).
 - **Tus pruebas deciden.** Un cambio solo se guarda si pasa `verify_cmd`. Si no, se tira.
   Las pruebas también corren dentro del sandbox, porque el agente pudo haberlas escrito.
+- **Quedarse sin cuota no es un fallo.** Un 429 o "quota exceeded" pasa la tarea al siguiente
+  modelo sin gastar un intento. Si todo el grupo está sin cuota, el relevo espera y vuelve a
+  intentar; si la cuota no regresa, la tarea queda pendiente para la siguiente corrida.
 - **Cortacircuitos.** Si los modelos empiezan a morir en un segundo (configuración rota,
   sesión vencida), la corrida se detiene en vez de marcar toda tu cola como fallida.
 - **El agente no se califica solo.** La cola se congela al empezar, el archivo de estado
@@ -120,6 +123,9 @@ Todo va en `relay.env` (ignorado por git, sin secretos). Lo importante:
 | `RELAY_TASK_TIMEOUT` / `VERIFY_TIMEOUT` | 1800 / 900 s | Por intento. |
 | `RELAY_MAX_HOURS` / `RELAY_MAX_TASKS` | 10 / 0 | Límite de una corrida. |
 | `RELAY_MIN_RUNTIME` / `RELAY_MAX_INFRA_FAILS` | 5 s / 3 | Cortacircuitos. |
+| `RELAY_QUOTA_BACKOFF` / `RELAY_QUOTA_MAX_WAITS` | 900 s / 4 | Espera cuando todo el grupo está sin cuota, y cuántas esperas por tarea antes de dejarla pendiente. |
+| `RELAY_QUOTA_RE` | 429, rate limit, quota... | Expresión regular extendida (sin distinguir mayúsculas) que se busca en las últimas `RELAY_QUOTA_TAIL` (40) líneas de un intento fallido. |
+| `USE_AGY` / `AGY_SANDBOX` | 0 / 0 | 1 = `agy` de Antigravity va primero en cada grupo (ver abajo). |
 | `SANDBOX` | 1 | 0 corre el agente directo en el servidor. No recomendado. |
 | `SANDBOX_MOUNTS` / `SANDBOX_PASS_ENV` | vacío | La sesión del agente y los **nombres** de variables de entorno que puede ver. |
 | `RELAY_AUTO_PR` / `RELAY_PR_BASE` | 0 / main | Sube la rama y abre un PR en borrador al terminar. |
@@ -132,6 +138,47 @@ RELAY_RUNNER='claude -p {prompt} --model {model}'
 RELAY_RUNNER='codex exec -m {model} {prompt}'
 RELAY_RUNNER='aider --model {model} --message-file {prompt_file} --yes-always'
 ```
+
+## Sin cuota
+
+Los modelos gratuitos se quedan sin cuota, muchas veces a media noche. Cuando un intento
+falla y su registro termina con un mensaje de cuota (`429`, `rate limit`, `quota exceeded`,
+`RESOURCE_EXHAUSTED`... ver `RELAY_QUOTA_RE`), freeshift:
+
+1. No lo cuenta como fallo: no gasta un intento y no toca el cortacircuitos.
+2. Guarda lo que el agente había escrito como parche en `state/partial/`, regresa el clon
+   al último commit limpio y le da la tarea al siguiente modelo del grupo.
+3. Si todos los modelos del grupo están sin cuota, espera `RELAY_QUOTA_BACKOFF` segundos y
+   vuelve a intentar la misma tarea desde ese commit limpio.
+4. Después de `RELAY_QUOTA_MAX_WAITS` esperas (o si la siguiente espera rebasaría
+   `RELAY_MAX_HOURS`), deja la tarea `pending`, no `blocked`, y detiene la corrida con
+   código de salida 75. Arranca el watchdog más tarde y la retoma.
+
+Un timeout no es un error de cuota: ese modelo sí trabajó, así que el intento cuenta.
+Algunas CLI imprimen el error de cuota y salen con 0 sin cambios; eso también cuenta como sin cuota.
+
+## CLI de Antigravity (agy), opcional
+
+Pon tus modelos de `agy` en `models.conf` y actívalo en `relay.env`:
+
+```bash
+# models.conf
+agy   gemini-4-neon-medium
+# relay.env
+USE_AGY=1
+```
+
+Así cada grupo empieza con `agy:<modelo>`, y el resto del grupo toma la tarea cuando agy
+falla, se niega o se queda sin cuota. agy usa su propia plantilla:
+
+```bash
+RELAY_AGY_RUNNER='agy -p {prompt} --model {model} --dangerously-skip-permissions'
+```
+
+La imagen del sandbox no trae agy, así que por defecto agy corre **en el servidor**, en el
+clon del relevo, con los permisos de tu usuario (`AGY_SANDBOX=0`): la misma confianza que
+`SANDBOX=0`. `verify_cmd` sigue corriendo en el sandbox. Si construyes una imagen con agy y
+montas su sesión, pon `AGY_SANDBOX=1`. `doctor.sh` revisa las líneas de agy, la plantilla y el binario.
 
 ## Alertas por Telegram (opcional)
 
@@ -154,6 +201,7 @@ contenedor (`doctor.sh` falla si lo intentas).
 | Un agente atorado sigue corriendo | Cada contenedor tiene nombre y se borra al terminar su intento; los que deje una caída se borran al arrancar. |
 | Se cuela un cambio malo | Solo se guarda si pasa `verify_cmd`; un commit por tarea, fácil de revertir. |
 | Una configuración rota quema la cola | El cortacircuitos detiene la corrida y no culpa a ninguna tarea. |
+| Se acaba la cuota a las 3 a. m. | Siguiente modelo, luego una espera; al final la tarea queda pendiente, nunca bloqueada. |
 
 Docker aísla, pero no es una barrera de seguridad contra un atacante decidido.
 Úsalo en un VPS que no tenga nada que no puedas perder, con un modelo al que le
@@ -178,6 +226,11 @@ especificación o la prueba, corre `queue.py unblock <tarea>` y arranca de nuevo
 **La corrida se detuvo por "circuit breaker".** Algo fuera de las tareas está roto:
 la sesión del agente venció, a la imagen le falta la CLI o cambió la lista de modelos.
 Corre `doctor.sh` y vuelve a arrancar. Ninguna tarea quedó marcada como fallida.
+
+**La corrida se detuvo por "out of quota".** Todos los modelos de un grupo siguieron
+respondiendo con error de cuota. La tarea sigue `pending`; arranca el watchdog cuando
+regrese la cuota o agrega modelos a ese grupo. Lo que el agente había escrito está en
+`state/partial/`.
 
 ## Pruebas
 

@@ -47,6 +47,23 @@ else
   bad "runner template: $rendered"
 fi
 
+if [[ "$USE_AGY" == "1" ]]; then
+  agy_models="$(awk '!/^[[:space:]]*#/ && NF>=2 && $1=="agy" {print $2}' "$RELAY_MODELS" 2>/dev/null)"
+  if [[ -z "$agy_models" ]]; then bad "USE_AGY=1 but $(basename "$RELAY_MODELS") has no 'agy MODEL' line"
+  else ok "agy models first in every pool: $(echo "$agy_models" | tr '\n' ' ')"; fi
+  if rendered="$(RR_RUNNER="$RELAY_AGY_RUNNER" render_runner "some-model" "$probe_prompt" "/relay/prompt.md" 2>&1)"; then
+    ok "agy runner template: ${rendered:0:120}"
+  else
+    bad "agy runner template: $rendered"
+  fi
+  if [[ "$AGY_SANDBOX" == "1" ]]; then
+    ok "agy runs in the sandbox (the image needs agy and its login mounted)"
+  else
+    if command -v agy >/dev/null; then ok "agy $(command -v agy)"; else bad "USE_AGY=1 but agy is not on PATH"; fi
+    warn "agy runs on the host with your user's permissions (AGY_SANDBOX=0), like SANDBOX=0"
+  fi
+fi
+
 if out="$(queue validate 2>&1)"; then ok "queue: ${out##*$'\n'}"; else bad "queue: $out"; fi
 
 if [[ -f "$RELAY_MODELS" ]]; then

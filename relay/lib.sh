@@ -45,6 +45,26 @@ SANDBOX_PASS_ENV="${SANDBOX_PASS_ENV:-}"               # env var NAMES allowed i
 SANDBOX_CPUS="${SANDBOX_CPUS:-2}"
 SANDBOX_MEMORY="${SANDBOX_MEMORY:-4g}"
 
+# Out of quota (429, rate limit, quota exceeded...): not the model's fault.
+# The next model gets the task without spending an attempt; when the whole
+# pool is out, the relay waits RELAY_QUOTA_BACKOFF seconds and tries again from
+# the last clean commit. After RELAY_QUOTA_MAX_WAITS waits the task stays
+# pending (not blocked) and the run stops, so the next run picks it up.
+# Defaults with braces or bars live in their own single-quoted variable (FIX 1).
+_default_quota_re='\b429\b|too many requests|rate[ _-]?limit|quota|resource[ _-]?exhausted|usage limit|limit reached|insufficient[ _-]?(credits|balance)|out of credits|credit balance is too low'
+RELAY_QUOTA_RE="${RELAY_QUOTA_RE:-$_default_quota_re}"
+RELAY_QUOTA_TAIL="${RELAY_QUOTA_TAIL:-40}"             # log lines searched for RELAY_QUOTA_RE
+RELAY_QUOTA_BACKOFF="${RELAY_QUOTA_BACKOFF:-900}"      # seconds to wait when the whole pool is out
+RELAY_QUOTA_MAX_WAITS="${RELAY_QUOTA_MAX_WAITS:-4}"    # waits per task before it is left pending
+
+# Antigravity CLI (agy), optional. USE_AGY=1 puts the models of the "agy" lines
+# of models.conf, as agy:MODEL, ahead of every pool. agy runs with its own
+# runner; by default on the host, because the sandbox image has no agy.
+USE_AGY="${USE_AGY:-0}"
+_default_agy_runner='agy -p {prompt} --model {model} --dangerously-skip-permissions'
+RELAY_AGY_RUNNER="${RELAY_AGY_RUNNER:-$_default_agy_runner}"
+AGY_SANDBOX="${AGY_SANDBOX:-0}"                        # 1 = run agy in the sandbox (your image must have it)
+
 mkdir -p "$STATE_DIR/logs" "$STATE_DIR/prompts"
 WATCHDOG_LOG="$STATE_DIR/watchdog.log"
 
@@ -73,7 +93,7 @@ repo_root() { git -C "$RELAY_DIR" rev-parse --show-toplevel; }
 # Python does a literal replace and shell-quotes each value.
 # ---------------------------------------------------------------------------
 render_runner() {
-  RR_TEMPLATE="$RELAY_RUNNER" RR_MODEL="$1" RR_PROMPT="$2" RR_PROMPT_FILE="$3" \
+  RR_TEMPLATE="${RR_RUNNER:-$RELAY_RUNNER}" RR_MODEL="$1" RR_PROMPT="$2" RR_PROMPT_FILE="$3" \
     python3 -I -c '
 import os, shlex, sys
 t = os.environ["RR_TEMPLATE"]
@@ -96,10 +116,39 @@ print(t)
 }
 
 # models_for POOL -> one model per line, in order.
+# With USE_AGY=1 the "agy" lines come first, as agy:MODEL.
 models_for() {
   local pool="$1"
   [[ -f "$RELAY_MODELS" ]] || die "missing $RELAY_MODELS (copy models.conf.example)"
+  if [[ "$USE_AGY" == "1" ]]; then
+    local agy
+    agy="$(awk '!/^[[:space:]]*#/ && NF>=2 && $1=="agy" {print "agy:" $2}' "$RELAY_MODELS")"
+    [[ -n "$agy" ]] || die "USE_AGY=1 but $RELAY_MODELS has no 'agy MODEL' line"
+    printf '%s\n' "$agy"
+  fi
   awk -v p="$pool" '!/^[[:space:]]*#/ && NF>=2 && $1==p {print $2}' "$RELAY_MODELS"
+}
+
+is_agy() { [[ "$1" == agy:* ]]; }
+
+# render_attempt MODEL PROMPT PROMPT_FILE -> the agent command for one attempt.
+# agy:MODEL uses RELAY_AGY_RUNNER with MODEL; anything else uses RELAY_RUNNER.
+render_attempt() {
+  if is_agy "$1"; then
+    RR_RUNNER="$RELAY_AGY_RUNNER" render_runner "${1#agy:}" "$2" "$3"
+  else
+    render_runner "$1" "$2" "$3"
+  fi
+}
+
+# is_quota_error LOG RC -> 0 when the attempt stopped because the model is out
+# of quota. A timeout (124, or 137 after the kill) is never a quota error: the
+# model did run, so that attempt counts as a real failure.
+is_quota_error() {
+  local logf="$1" rc="$2"
+  [[ "$rc" == 124 || "$rc" == 137 ]] && return 1
+  [[ -f "$logf" ]] || return 1
+  tail -n "$RELAY_QUOTA_TAIL" "$logf" | grep -Eiq -- "$RELAY_QUOTA_RE"
 }
 
 # Refuse to run anywhere except a clone made by bootstrap.sh on a relay/* branch.
