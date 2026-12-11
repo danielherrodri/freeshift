@@ -17,3 +17,11 @@ jobs:
         run: python3 -m unittest discover -s tests -v
       - name: end to end (fake agent, no docker)
         run: bash tests/e2e.sh
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: build the worker image
+        run: docker build -f docker/Dockerfile.worker -t freeshift-worker:latest .
+      - name: end to end in Docker mode (fake agent)
+        run: bash tests/e2e-docker.sh

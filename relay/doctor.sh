@@ -18,8 +18,19 @@ echo "  bash  ${BASH_VERSION} (patsub_replacement: $(shopt -q patsub_replacement
 
 if [[ "$SANDBOX" == "1" ]]; then
   if ! command -v docker >/dev/null; then bad "docker is not installed (or set SANDBOX=0 at your own risk)"
+  elif ! docker info >/dev/null 2>&1; then bad "cannot talk to the Docker daemon (is it running? is $(id -un) in the docker group?)"
   elif ! docker image inspect "$SANDBOX_IMAGE" >/dev/null 2>&1; then bad "image $SANDBOX_IMAGE not built (see docker/Dockerfile.worker)"
-  else ok "sandbox image $SANDBOX_IMAGE"; fi
+  else
+    ok "sandbox image $SANDBOX_IMAGE"
+    # Start a real sandbox the way the watchdog does: mounts, uid, git, agent CLI.
+    agent_bin="$(render_runner "provider/some-model" "probe" "/relay/prompt.md" 2>/dev/null | awk '{print $1}')"
+    smoke="git rev-parse --verify -q HEAD >/dev/null && command -v ${agent_bin:-true} >/dev/null"
+    if out="$(bash -c "$(sandbox_wrap "$smoke")" 2>&1)"; then
+      ok "sandbox starts, sees the repo and finds '${agent_bin}'"
+    else
+      bad "sandbox smoke test failed (repo mount, git or '${agent_bin}' missing in the image): ${out:0:200}"
+    fi
+  fi
 else
   warn "SANDBOX=0: the agent runs on the host with your user's permissions"
 fi

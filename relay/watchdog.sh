@@ -15,6 +15,7 @@ exec 9>"$STATE_DIR/watchdog.lock"
 flock -n 9 || die "another watchdog is already running in this clone"
 
 guard_clone
+sandbox_cleanup   # containers left by a crashed or killed earlier run
 queue validate >/dev/null || { queue validate; die "queue is invalid"; }
 
 # Freeze the queue and specs for this run, outside the agent's reach.
@@ -31,6 +32,7 @@ STOP_REASON="queue finished"
 
 on_exit() {
   local rc=$?
+  sandbox_cleanup
   log "watchdog stopped ($STOP_REASON). $(queue summary | head -1)"
   notify "freeshift: stopped ($STOP_REASON). $(queue summary | head -1)"
   exit "$rc"
@@ -70,17 +72,19 @@ run_task() {
   queue mark "$tid" running
   log "== $tid ($title) pool=$pool attempts<=$max_attempts"
 
-  local attempt model inner cmd logf t0 elapsed rc vrc
+  local attempt model inner cmd vcmd cname logf t0 elapsed rc vrc
   for ((attempt = 1; attempt <= max_attempts; attempt++)); do
     model="${models[$(((attempt - 1) % ${#models[@]}))]}"
     logf="$STATE_DIR/logs/$tid-$attempt-${model//\//_}.log"
     inner="$(render_runner "$model" "$(cat "$prompt_host")" "$prompt_arg")" \
       || die "RELAY_RUNNER template is broken; run doctor.sh"
-    cmd="$(sandbox_wrap "$inner" "$prompt_host")"
+    cname="freeshift-$$-$tid-$attempt"
+    cmd="$(sandbox_wrap "$inner" "$prompt_host" "$cname")"
 
     log "$tid attempt $attempt/$max_attempts with $model"
     t0=$(date +%s)
     if timeout --kill-after=30 "$RELAY_TASK_TIMEOUT" bash -c "$cmd" >"$logf" 2>&1; then rc=0; else rc=$?; fi
+    sandbox_kill "$cname"   # a stubborn agent survives `timeout`; stop it before touching /work
     elapsed=$(($(date +%s) - t0))
     queue mark "$tid" running --attempt --model "$model"
 
@@ -117,13 +121,19 @@ run_task() {
       restore "$base"; continue
     fi
 
-    if (cd "$ROOT" && timeout --kill-after=30 "$VERIFY_TIMEOUT" bash -c "$verify") >>"$logf" 2>&1; then vrc=0; else vrc=$?; fi
+    # Verify runs in the sandbox too: the tests may be code the agent just wrote.
+    vcmd="$(sandbox_wrap "$verify" "" "$cname-verify")"
+    if timeout --kill-after=30 "$VERIFY_TIMEOUT" bash -c "$vcmd" >>"$logf" 2>&1; then vrc=0; else vrc=$?; fi
+    sandbox_kill "$cname-verify"
     if [[ $vrc -ne 0 ]]; then
       log "$tid: verify failed ($vrc) after $model"
       restore "$base"; continue
     fi
 
-    git -C "$ROOT" add -A
+    # Commit exactly what the agent changed (staged above). Whatever verify
+    # left behind (__pycache__, coverage, build output) is thrown away.
+    git -C "$ROOT" checkout -q -- .
+    git -C "$ROOT" clean -fdq
     git -C "$ROOT" -c user.name="${RELAY_GIT_NAME:-freeshift}" -c user.email="${RELAY_GIT_EMAIL:-freeshift@localhost}" \
       commit -q -m "$tid: $title" -m "Model: $model
 Attempt: $attempt
