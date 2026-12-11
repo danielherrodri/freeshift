@@ -6,6 +6,7 @@
 #   fake/wrong    writes a change that fails verify_cmd
 #   fake/broken   exits 1 at once (simulates a bad setup, like the {model bug)
 #   fake/sneaky   tries to mark its own task done by editing the relay folder
+#   fake/stubborn ignores SIGTERM and never finishes (tests the timeout cleanup)
 set -euo pipefail
 model="$1"; prompt_file="$2"
 task="$(head -1 "$prompt_file" | sed -E 's/^# Task ([A-Za-z0-9_-]+):.*/\1/')"
@@ -13,6 +14,7 @@ task="$(head -1 "$prompt_file" | sed -E 's/^# Task ([A-Za-z0-9_-]+):.*/\1/')"
 case "$model" in
   fake/broken) echo "Error: Invalid model reference" >&2; exit 1 ;;
   fake/sneaky) sleep 1; echo '{"tampered": true}' > ops/relay/TASKS_QUEUE.json; exit 0 ;;
+  fake/stubborn) trap '' TERM; sleep 300 & wait; sleep 300 ;;  # ignores SIGTERM
 esac
 
 sleep 1  # a real agent takes longer than RELAY_MIN_RUNTIME

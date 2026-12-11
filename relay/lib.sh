@@ -113,10 +113,31 @@ guard_clone() {
   fi
 }
 
-# Build the docker (or host) command that runs one agent attempt.
-# Prints a bash command string. The relay state dir is hidden from the agent.
+# Label shared by every container this clone starts, so leftovers can be found.
+sandbox_label() {
+  printf 'freeshift.clone=%s' "$(printf '%s' "$(repo_root)" | cksum | cut -d' ' -f1)"
+}
+
+# Remove one named container. `timeout` only kills the docker CLI; an agent
+# that ignores SIGTERM would keep running (and editing /work) without this.
+sandbox_kill() {
+  [[ "$SANDBOX" == "1" && -n "${1:-}" ]] || return 0
+  docker rm -f "$1" >/dev/null 2>&1 || true
+}
+
+# Remove every container this clone left behind (crash, kill -9, reboot).
+sandbox_cleanup() {
+  [[ "$SANDBOX" == "1" ]] || return 0
+  local ids=()
+  mapfile -t ids < <(docker ps -aq --filter "label=$(sandbox_label)" 2>/dev/null || true)
+  ((${#ids[@]} == 0)) || docker rm -f "${ids[@]}" >/dev/null 2>&1 || true
+}
+
+# Build the docker (or host) command that runs one agent attempt or one verify.
+#   sandbox_wrap COMMAND [PROMPT_FILE] [CONTAINER_NAME]
+# Prints a bash command string. The relay state dir is hidden from the container.
 sandbox_wrap() {
-  local inner="$1" prompt_file="$2" root rel_state
+  local inner="$1" prompt_file="${2:-}" cname="${3:-}" root rel_state
   root="$(repo_root)"
   if [[ "$SANDBOX" != "1" ]]; then
     printf 'cd %q && %s' "$root" "$inner"
@@ -124,14 +145,16 @@ sandbox_wrap() {
   fi
   rel_state="${STATE_DIR#"$root"/}"
   local args=(docker run --rm --init
+    --label "$(sandbox_label)"
     --network "$SANDBOX_NETWORK"
     --cpus "$SANDBOX_CPUS" --memory "$SANDBOX_MEMORY"
     --security-opt no-new-privileges
     --cap-drop ALL
     --user "$(id -u):$(id -g)"
     -e HOME=/home/agent
-    -v "$root:/work" -w /work
-    -v "$prompt_file:/relay/prompt.md:ro")
+    -v "$root:/work" -w /work)
+  if [[ -n "$cname" ]]; then args+=(--name "$cname"); fi
+  if [[ -n "$prompt_file" ]]; then args+=(-v "$prompt_file:/relay/prompt.md:ro"); fi
   # Hide the queue state from the agent (it must not mark its own work done).
   if [[ "$rel_state" != "$STATE_DIR" ]]; then
     args+=(--tmpfs "/work/$rel_state")
