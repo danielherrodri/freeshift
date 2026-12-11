@@ -1,5 +1,8 @@
 # freeshift
 
+[![ci](https://github.com/danielherrodri/freeshift/actions/workflows/ci.yml/badge.svg)](https://github.com/danielherrodri/freeshift/actions/workflows/ci.yml)
+[![license: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
 **A night shift for coding agents.** Write a queue of small, specified tasks.
 freeshift works through them overnight on a VPS, one commit per task, rotating
 through a pool of (free) models, and only keeps a change when your own tests
@@ -20,7 +23,7 @@ TASKS_QUEUE.json ──► watchdog.sh ──► agent in Docker (model 1 → 2 
 ## Why another agent runner?
 
 There are good tools for running agents unattended: Ralph-style loops,
-[tsk](https://github.com/dtormoen/tsk), [Open SWE](https://github.com/Open-SWE/open-swe)
+[tsk](https://github.com/dtormoen/tsk), [Open SWE](https://github.com/langchain-ai/open-swe)
 and others. freeshift is deliberately smaller and stricter:
 
 - **Plain bash + one Python file.** No server, no database, no account. Read it in 15 minutes.
@@ -35,25 +38,32 @@ and others. freeshift is deliberately smaller and stricter:
 - **You merge. Always.** It works in a separate clone, on `relay/*` branches only,
   never pushes your base branch and never uses `--force`.
 
-## Quickstart (5 minutes to a dry run)
+## Quickstart
 
 Requirements on the VPS: `git`, `python3`, `tmux`, `docker`, `curl`, and an agent CLI
-(OpenCode by default).
+(OpenCode by default). Optional: `gh`, to open the draft PR for you.
+freeshift lives inside your project, in `ops/relay/`; your project is `myapp` below.
 
 ```bash
-# 1. Add freeshift to your project
+# 0. Get freeshift
+git clone https://github.com/danielherrodri/freeshift ~/freeshift
+
+# 1. Add it to your project
 cd ~/projects/myapp
-mkdir -p ops && cp -R /path/to/freeshift/relay ops/relay
+mkdir -p ops && cp -R ~/freeshift/relay ops/relay
 cp ops/relay/models.conf.example ops/relay/models.conf
 cp ops/relay/relay.env.example   ops/relay/relay.env
+#    Put real model ids in models.conf (OpenCode: run `opencode models`).
+#    If your agent CLI needs a login, log in once on the host: SANDBOX_MOUNTS
+#    in relay.env shares that login data with the sandbox.
 
-# 2. Write your queue (start from examples/TASKS_QUEUE.json and examples/specs/)
-cp /path/to/freeshift/examples/TASKS_QUEUE.json ops/relay/
-cp -R /path/to/freeshift/examples/specs ops/relay/specs
+# 2. Write your queue (start from the examples, then make them yours)
+cp ~/freeshift/examples/TASKS_QUEUE.json ops/relay/
+cp -R ~/freeshift/examples/specs ops/relay/specs
 python3 ops/relay/queue.py validate
 
 # 3. Build the sandbox image (add what your verify_cmd needs: it runs in there too)
-docker build -f /path/to/freeshift/docker/Dockerfile.worker -t freeshift-worker:latest .
+docker build -f ~/freeshift/docker/Dockerfile.worker -t freeshift-worker:latest .
 #    (or start yours from the prebuilt one: FROM ghcr.io/danielherrodri/freeshift-worker:latest)
 
 # 4. Commit, then make the isolated clone on relay/v1
@@ -88,7 +98,7 @@ second, the agent is really working. You can close SSH.
 | Field | Meaning |
 |---|---|
 | `id`, `title` | Required. The id is used in commits and logs. |
-| `prompt` / `spec` | What to do. `spec` points to `specs/<SPEC>.md`. One of them is required. |
+| `prompt` / `spec` | What to do. `spec` points to `specs/<SPEC>.md`. At least one is required; with both, the agent gets the prompt, then the spec. |
 | `verify_cmd` | Shell command that must pass for the change to be kept. |
 | `depends_on` | Task ids that must be `done` first. Cycles are rejected. |
 | `pool` | Which model pool from `models.conf` to use. |
@@ -156,6 +166,13 @@ passed into the container (`doctor.sh` fails if you try).
 
 Docker is isolation, not a security boundary against a determined attacker.
 Run it on a VPS that holds nothing you can't lose, with a model you trust with your code.
+
+## Limits
+
+- No cap on how many files one task may change, and no token or cost budget:
+  the only budgets are time (`RELAY_MAX_HOURS`, the timeouts) and task count.
+- One queue, one clone, one task at a time. No parallel agents.
+- Your `verify_cmd` is the only judge. A weak test lets a weak change in.
 
 ## Troubleshooting
 
