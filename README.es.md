@@ -11,15 +11,7 @@ te sirva.
 
 [English](README.md)
 
-```
-TASKS_QUEUE.json ──► watchdog.sh ──► agente en Docker (modelo 1 → 2 → 3)
-   (revisada,           │                 │
-    inmutable)          │                 ▼
-                        │           ¿pasa verify_cmd? ── no ──► se descarta, sigue otro modelo
-                        │                 │ sí
-                        ▼                 ▼
-              state/status.json     un commit en relay/v1 ──► (opcional) PR en borrador
-```
+![Cómo funciona freeshift: en la tarde escribes una cola; de noche un agente en un sandbox de Docker programa cada tarea y tus pruebas deciden; si pasan queda un commit en relay/v1, si fallan se descarta y prueba el siguiente modelo; en la mañana revisas y fusionas.](docs/freeshift-flow.svg)
 
 ## ¿Por qué otro ejecutor de agentes?
 
