@@ -1,6 +1,7 @@
 # Contributing
 
 Thanks for helping. Issues and pull requests are welcome, in English or Spanish.
+Everyone taking part follows the [Code of Conduct](CODE_OF_CONDUCT.md).
 
 freeshift stays small on purpose: bash plus one Python file (`relay/queue.py`), no
 server, no database and no new runtime dependencies. A change that makes it bigger
