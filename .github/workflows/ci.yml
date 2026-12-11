@@ -10,7 +10,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: shellcheck
-        run: shellcheck -x -S warning relay/*.sh tests/*.sh
+        run: shellcheck -x -S warning install.sh relay/*.sh tests/*.sh
+      - name: installer
+        run: bash tests/test_install.sh
       - name: runner placeholders
         run: bash tests/test_runner.sh
       - name: queue unit tests

@@ -45,25 +45,18 @@ Requirements on the VPS: `git`, `python3`, `tmux`, `docker`, `curl`, and an agen
 freeshift lives inside your project, in `ops/relay/`; your project is `myapp` below.
 
 ```bash
-# 0. Get freeshift
-git clone https://github.com/danielherrodri/freeshift ~/freeshift
-
-# 1. Add it to your project
+# 1. Add it to your project (writes ops/relay/ only; read install.sh first if you like)
 cd ~/projects/myapp
-mkdir -p ops && cp -R ~/freeshift/relay ops/relay
-cp ops/relay/models.conf.example ops/relay/models.conf
-cp ops/relay/relay.env.example   ops/relay/relay.env
-#    Put real model ids in models.conf (OpenCode: run `opencode models`).
+curl -fsSL https://raw.githubusercontent.com/danielherrodri/freeshift/main/install.sh | bash
+#    Put real model ids in ops/relay/models.conf (OpenCode: run `opencode models`).
 #    If your agent CLI needs a login, log in once on the host: SANDBOX_MOUNTS
 #    in relay.env shares that login data with the sandbox.
 
-# 2. Write your queue (start from the examples, then make them yours)
-cp ~/freeshift/examples/TASKS_QUEUE.json ops/relay/
-cp -R ~/freeshift/examples/specs ops/relay/specs
+# 2. Write your queue (the installer copied the examples; make them yours)
 python3 ops/relay/queue.py validate
 
 # 3. Build the sandbox image (add what your verify_cmd needs: it runs in there too)
-docker build -f ~/freeshift/docker/Dockerfile.worker -t freeshift-worker:latest .
+docker build -f ops/relay/Dockerfile.worker -t freeshift-worker:latest .
 #    (or start yours from the prebuilt one: FROM ghcr.io/danielherrodri/freeshift-worker:latest)
 
 # 4. Commit, then make the isolated clone on relay/v1
@@ -76,6 +69,11 @@ bash ops/relay/doctor.sh
 tmux new -s myapp-relay
 bash ops/relay/watchdog.sh                         # Ctrl+B, then D to detach
 ```
+
+Installer options: `| bash -s -- --version v0.1.0` pins a release, `--update` refreshes
+the code later and keeps your config, queue and specs, `--dir` picks another folder.
+Without curl: `git clone https://github.com/danielherrodri/freeshift` and run
+`bash ../freeshift/install.sh` (or wherever you cloned it) from your project.
 
 Watch the first 30 seconds. When the first task keeps running past the first
 second, the agent is really working. You can close SSH.

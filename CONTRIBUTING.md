@@ -6,7 +6,8 @@ no new runtime dependencies.
 Before you open a PR:
 
 ```bash
-shellcheck -x -S warning relay/*.sh tests/*.sh
+shellcheck -x -S warning install.sh relay/*.sh tests/*.sh
+bash tests/test_install.sh
 bash tests/test_runner.sh
 python3 -m unittest discover -s tests
 bash tests/e2e.sh
