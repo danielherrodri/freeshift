@@ -1,6 +1,19 @@
 Changes on `main` since v0.1.0, not in a release yet. Rename this file to the
 version when you tag it.
 
+## Parallel mode, optional
+
+- `RELAY_PARALLEL=N` (default 1, serial as before) runs up to N tasks whose
+  dependencies are done at the same time, each in its own throwaway clone under
+  `state/workers/`, and merges each verified commit into the relay branch one at a
+  time: a fast-forward when nothing landed meanwhile, otherwise a cherry-pick and
+  `verify_cmd` again on top. A conflict or a failing re-verify re-runs the task on
+  the new commits; after `RELAY_MERGE_RETRIES` (1) re-runs it is blocked.
+- `RELAY_POOL_PARALLEL="code=2 docs=1"` caps each pool; a model found out of quota
+  by one worker is skipped by the others until `RELAY_QUOTA_BACKOFF` passes.
+- `queue.py ready` lists every runnable task with its pool; `doctor.sh` checks the
+  parallel settings; `tests/e2e-parallel.sh` covers it.
+
 ## Out of quota is not a failure
 
 - A failed attempt whose log ends with a quota message (`429`, `rate limit`,
