@@ -19,7 +19,7 @@ echo "  bash  ${BASH_VERSION} (patsub_replacement: $(shopt -q patsub_replacement
 if [[ "$SANDBOX" == "1" ]]; then
   if ! command -v docker >/dev/null; then bad "docker is not installed (or set SANDBOX=0 at your own risk)"
   elif ! docker info >/dev/null 2>&1; then bad "cannot talk to the Docker daemon (is it running? is $(id -un) in the docker group?)"
-  elif ! docker image inspect "$SANDBOX_IMAGE" >/dev/null 2>&1; then bad "image $SANDBOX_IMAGE not built (see docker/Dockerfile.worker)"
+  elif ! docker image inspect "$SANDBOX_IMAGE" >/dev/null 2>&1; then bad "image $SANDBOX_IMAGE not built (docker build -f <relay dir>/Dockerfile.worker -t $SANDBOX_IMAGE .)"
   else
     ok "sandbox image $SANDBOX_IMAGE"
     # Start a real sandbox the way the watchdog does: mounts, uid, git, agent CLI.

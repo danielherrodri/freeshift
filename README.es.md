@@ -46,25 +46,18 @@ Requisitos en el VPS: `git`, `python3`, `tmux`, `docker`, `curl` y la CLI de un 
 freeshift vive dentro de tu proyecto, en `ops/relay/`; abajo tu proyecto se llama `miapp`.
 
 ```bash
-# 0. Descarga freeshift
-git clone https://github.com/danielherrodri/freeshift ~/freeshift
-
-# 1. Agrégalo a tu proyecto
+# 1. Agrégalo a tu proyecto (solo escribe en ops/relay/; si quieres, lee antes install.sh)
 cd ~/proyectos/miapp
-mkdir -p ops && cp -R ~/freeshift/relay ops/relay
-cp ops/relay/models.conf.example ops/relay/models.conf
-cp ops/relay/relay.env.example   ops/relay/relay.env
-#    Pon ids de modelos reales en models.conf (en OpenCode: `opencode models`).
+curl -fsSL https://raw.githubusercontent.com/danielherrodri/freeshift/main/install.sh | bash
+#    Pon ids de modelos reales en ops/relay/models.conf (en OpenCode: `opencode models`).
 #    Si la CLI de tu agente pide iniciar sesión, hazlo una vez en el servidor:
 #    SANDBOX_MOUNTS en relay.env comparte esa sesión con el sandbox.
 
-# 2. Escribe tu cola (parte de los ejemplos y luego hazlos tuyos)
-cp ~/freeshift/examples/TASKS_QUEUE.json ops/relay/
-cp -R ~/freeshift/examples/specs ops/relay/specs
+# 2. Escribe tu cola (el instalador copió los ejemplos; hazlos tuyos)
 python3 ops/relay/queue.py validate
 
 # 3. Construye la imagen del sandbox (agrégale lo que necesita tu verify_cmd: ahí corre también)
-docker build -f ~/freeshift/docker/Dockerfile.worker -t freeshift-worker:latest .
+docker build -f ops/relay/Dockerfile.worker -t freeshift-worker:latest .
 #    (o parte de la imagen ya publicada: FROM ghcr.io/danielherrodri/freeshift-worker:latest)
 
 # 4. Haz commit y crea el clon aislado en relay/v1
@@ -77,6 +70,11 @@ bash ops/relay/doctor.sh
 tmux new -s miapp-relay
 bash ops/relay/watchdog.sh                         # Ctrl+B y luego D para salir sin detenerlo
 ```
+
+Opciones del instalador: `| bash -s -- --version v0.1.0` fija una versión, `--update`
+actualiza el código después y conserva tu configuración, cola y specs, y `--dir` elige
+otra carpeta. Sin curl: `git clone https://github.com/danielherrodri/freeshift` y corre
+`bash ../freeshift/install.sh` (o donde lo hayas clonado) desde tu proyecto.
 
 Mira los primeros 30 segundos. Si la primera tarea sigue corriendo después del
 primer segundo, el agente está trabajando de verdad. Ya puedes cerrar SSH.
