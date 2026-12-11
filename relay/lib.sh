@@ -1,0 +1,144 @@
+#!/usr/bin/env bash
+# freeshift/relay/lib.sh — shared helpers. Sourced by the other scripts.
+# shellcheck shell=bash
+
+set -o errexit -o nounset -o pipefail
+
+RELAY_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+STATE_DIR="${RELAY_STATE_DIR:-$RELAY_DIR/state}"
+MARKER_FILE="$RELAY_DIR/.relay-clone"
+
+# Optional per-project config. It holds no secrets: tokens stay in the host env.
+if [[ -f "$RELAY_DIR/relay.env" ]]; then
+  # shellcheck disable=SC1091
+  source "$RELAY_DIR/relay.env"
+fi
+
+# ---------------------------------------------------------------------------
+# Defaults.
+#
+# FIX 1: never write a default that contains braces inside ${VAR:-...}.
+#   RELAY_RUNNER="${RELAY_RUNNER:-opencode run -m {model} {prompt}}"
+# expands to "opencode run -m {model {prompt}}": the first "}" closes the
+# expansion early. Keep the default in its own single-quoted variable.
+# ---------------------------------------------------------------------------
+_default_runner='opencode run -m {model} {prompt}'
+RELAY_RUNNER="${RELAY_RUNNER:-$_default_runner}"
+
+RELAY_QUEUE="${RELAY_QUEUE:-$RELAY_DIR/TASKS_QUEUE.json}"
+RELAY_SPECS_DIR="${RELAY_SPECS_DIR:-$RELAY_DIR/specs}"
+RELAY_MODELS="${RELAY_MODELS:-$RELAY_DIR/models.conf}"
+RELAY_BRANCH_PREFIX="${RELAY_BRANCH_PREFIX:-relay/}"
+RELAY_TASK_TIMEOUT="${RELAY_TASK_TIMEOUT:-1800}"      # seconds per model attempt
+VERIFY_TIMEOUT="${VERIFY_TIMEOUT:-900}"                # seconds for verify_cmd
+RELAY_MAX_ATTEMPTS="${RELAY_MAX_ATTEMPTS:-3}"          # models tried per task
+RELAY_MIN_RUNTIME="${RELAY_MIN_RUNTIME:-5}"            # faster non-zero exits = infra failure
+RELAY_MAX_INFRA_FAILS="${RELAY_MAX_INFRA_FAILS:-3}"    # circuit breaker
+RELAY_MAX_HOURS="${RELAY_MAX_HOURS:-10}"               # wall-clock budget for one run
+RELAY_MAX_TASKS="${RELAY_MAX_TASKS:-0}"                # 0 = no limit
+RELAY_SLEEP="${RELAY_SLEEP:-5}"                        # pause between tasks
+SANDBOX="${SANDBOX:-1}"                                # 1 = run the agent in Docker
+SANDBOX_IMAGE="${SANDBOX_IMAGE:-freeshift-worker:latest}"
+SANDBOX_NETWORK="${SANDBOX_NETWORK:-bridge}"           # agents need the model API
+SANDBOX_MOUNTS="${SANDBOX_MOUNTS:-}"                   # "host:ctr:ro host2:ctr2:ro"
+SANDBOX_PASS_ENV="${SANDBOX_PASS_ENV:-}"               # env var NAMES allowed in
+SANDBOX_CPUS="${SANDBOX_CPUS:-2}"
+SANDBOX_MEMORY="${SANDBOX_MEMORY:-4g}"
+
+mkdir -p "$STATE_DIR/logs" "$STATE_DIR/prompts"
+WATCHDOG_LOG="$STATE_DIR/watchdog.log"
+
+log() {
+  local line
+  line="$(date -u +%Y-%m-%dT%H:%M:%SZ) $*"
+  printf '%s\n' "$line" | tee -a "$WATCHDOG_LOG" >&2
+}
+
+die() { log "FATAL: $*"; exit 1; }
+
+queue() { python3 "$RELAY_DIR/queue.py" "$@"; }
+
+notify() { "$RELAY_DIR/notify.sh" "$@" || true; }
+
+repo_root() { git -C "$RELAY_DIR" rev-parse --show-toplevel; }
+
+# ---------------------------------------------------------------------------
+# render_runner MODEL PROMPT PROMPT_FILE
+#
+# FIX 2: do NOT substitute with bash pattern replacement:
+#   cmd="${RELAY_RUNNER//\{model\}/$model}"
+# Behaviour differs across bash versions, and since bash 5.2 the option
+# patsub_replacement is ON by default, so every "&" in the replacement turns
+# into the matched text: the prompt "fix A & B" becomes "fix A {prompt} B".
+# Python does a literal replace and shell-quotes each value.
+# ---------------------------------------------------------------------------
+render_runner() {
+  RR_TEMPLATE="$RELAY_RUNNER" RR_MODEL="$1" RR_PROMPT="$2" RR_PROMPT_FILE="$3" \
+    python3 -I -c '
+import os, shlex, sys
+t = os.environ["RR_TEMPLATE"]
+if "{model}" not in t:
+    sys.exit("RELAY_RUNNER has no {model} placeholder: %r" % t)
+if "{prompt}" not in t and "{prompt_file}" not in t:
+    sys.exit("RELAY_RUNNER needs {prompt} or {prompt_file}: %r" % t)
+values = {
+    "{model}": shlex.quote(os.environ["RR_MODEL"]),
+    "{prompt}": shlex.quote(os.environ["RR_PROMPT"]),
+    "{prompt_file}": shlex.quote(os.environ["RR_PROMPT_FILE"]),
+}
+for key, val in values.items():
+    t = t.replace(key, val)
+leftover = [p for p in ("{model", "{prompt") if p in t]
+if leftover:
+    sys.exit("unresolved placeholder in runner: %r" % t)
+print(t)
+'
+}
+
+# models_for POOL -> one model per line, in order.
+models_for() {
+  local pool="$1"
+  [[ -f "$RELAY_MODELS" ]] || die "missing $RELAY_MODELS (copy models.conf.example)"
+  awk -v p="$pool" '!/^[[:space:]]*#/ && NF>=2 && $1==p {print $2}' "$RELAY_MODELS"
+}
+
+# Refuse to run anywhere except a clone made by bootstrap.sh on a relay/* branch.
+guard_clone() {
+  [[ -f "$MARKER_FILE" ]] || die "not a relay clone (run bootstrap.sh first; never run in your main checkout)"
+  local branch
+  branch="$(git -C "$(repo_root)" rev-parse --abbrev-ref HEAD)"
+  [[ "$branch" == "$RELAY_BRANCH_PREFIX"* ]] || die "branch '$branch' is not ${RELAY_BRANCH_PREFIX}*"
+  if [[ -n "$(git -C "$(repo_root)" status --porcelain)" ]]; then
+    die "working tree is not clean; commit or stash before starting"
+  fi
+}
+
+# Build the docker (or host) command that runs one agent attempt.
+# Prints a bash command string. The relay state dir is hidden from the agent.
+sandbox_wrap() {
+  local inner="$1" prompt_file="$2" root rel_state
+  root="$(repo_root)"
+  if [[ "$SANDBOX" != "1" ]]; then
+    printf 'cd %q && %s' "$root" "$inner"
+    return
+  fi
+  rel_state="${STATE_DIR#"$root"/}"
+  local args=(docker run --rm --init
+    --network "$SANDBOX_NETWORK"
+    --cpus "$SANDBOX_CPUS" --memory "$SANDBOX_MEMORY"
+    --security-opt no-new-privileges
+    --cap-drop ALL
+    --user "$(id -u):$(id -g)"
+    -e HOME=/home/agent
+    -v "$root:/work" -w /work
+    -v "$prompt_file:/relay/prompt.md:ro")
+  # Hide the queue state from the agent (it must not mark its own work done).
+  if [[ "$rel_state" != "$STATE_DIR" ]]; then
+    args+=(--tmpfs "/work/$rel_state")
+  fi
+  local m name
+  for m in $SANDBOX_MOUNTS; do args+=(-v "$m"); done
+  for name in $SANDBOX_PASS_ENV; do args+=(-e "$name"); done
+  args+=("$SANDBOX_IMAGE" bash -lc "$inner")
+  printf '%q ' "${args[@]}"
+}

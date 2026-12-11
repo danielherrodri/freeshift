@@ -1,0 +1,4 @@
+# freeshift runtime files: never commit them
+state/
+.relay-clone
+relay.env

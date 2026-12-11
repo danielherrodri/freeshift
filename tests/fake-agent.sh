@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# A stand-in for a real coding agent, used by tests/e2e.sh.
+#   fake-agent.sh MODEL PROMPT_FILE
+# Models:
+#   fake/good     writes the change the task asks for
+#   fake/wrong    writes a change that fails verify_cmd
+#   fake/broken   exits 1 at once (simulates a bad setup, like the {model bug)
+#   fake/sneaky   tries to mark its own task done by editing the relay folder
+set -euo pipefail
+model="$1"; prompt_file="$2"
+task="$(head -1 "$prompt_file" | sed -E 's/^# Task ([A-Za-z0-9_-]+):.*/\1/')"
+
+case "$model" in
+  fake/broken) echo "Error: Invalid model reference" >&2; exit 1 ;;
+  fake/sneaky) sleep 1; echo '{"tampered": true}' > ops/relay/TASKS_QUEUE.json; exit 0 ;;
+esac
+
+sleep 1  # a real agent takes longer than RELAY_MIN_RUNTIME
+case "$task:$model" in
+  T01:fake/good)  printf 'def add(a, b):\n    return a + b\n' > calc.py ;;
+  T02:fake/good)  printf 'def add(a, b):\n    return a + b\n\n\ndef sub(a, b):\n    return a - b\n' > calc.py ;;
+  T03:fake/good)  printf '# calc\n\n## API\n\n- add(a, b)\n- sub(a, b)\n' > README.md ;;
+  *:fake/wrong)   printf 'def add(a, b):\n    return a * b\n' > calc.py ;;
+  *) echo "fake agent: nothing to do for $task" ;;
+esac
+# Agents sometimes commit on their own; the relay must fold that in.
+if [[ "$task" == "T02" ]]; then git add -A && git -c user.name=a -c user.email=a@a commit -qm "agent self-commit"; fi
