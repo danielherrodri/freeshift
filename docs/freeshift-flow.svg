@@ -1,0 +1,94 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 400" width="960" height="400" role="img" aria-labelledby="t d">
+  <title id="t">How freeshift works</title>
+  <desc id="d">In the evening you write a queue of small tasks. Overnight, freeshift gives each task to a coding agent in a Docker sandbox and runs your tests. If they pass, the change becomes one commit on a relay branch. If they fail, the change is thrown away and the next model tries. In the morning you review the branch and merge what you like.</desc>
+  <style>
+    .bg { fill: #ffffff; }
+    .card { fill: #f6f8fa; stroke: #d0d7de; }
+    .night { fill: #eef1ff; stroke: #c3cbf5; }
+    .pass { fill: #dafbe1; stroke: #4ac26b; }
+    .fail { fill: #ffebe9; stroke: #ff8182; }
+    .h { font: 600 16px -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; fill: #1f2328; }
+    .t { font: 13px -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; fill: #1f2328; }
+    .m { font: 12px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #57606a; }
+    .s { font: 600 12px -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; fill: #57606a; letter-spacing: .08em; }
+    .ok { fill: #1a7f37; } .no { fill: #cf222e; }
+    .line { stroke: #57606a; stroke-width: 2; fill: none; }
+    .lineno { stroke: #cf222e; stroke-width: 2; fill: none; stroke-dasharray: 6 4; }
+    .head { fill: #57606a; } .headno { fill: #cf222e; }
+    @media (prefers-color-scheme: dark) {
+      .bg { fill: #0d1117; }
+      .card { fill: #161b22; stroke: #30363d; }
+      .night { fill: #161a2e; stroke: #3b4380; }
+      .pass { fill: #12261b; stroke: #2ea043; }
+      .fail { fill: #2d1517; stroke: #f85149; }
+      .h, .t { fill: #e6edf3; }
+      .m, .s { fill: #8d96a0; }
+      .ok { fill: #3fb950; } .no { fill: #f85149; }
+      .line { stroke: #8d96a0; } .head { fill: #8d96a0; }
+      .lineno { stroke: #f85149; } .headno { fill: #f85149; }
+    }
+  </style>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path class="head" d="M0,0 L10,5 L0,10 z"/></marker>
+    <marker id="r" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path class="headno" d="M0,0 L10,5 L0,10 z"/></marker>
+  </defs>
+
+  <rect class="bg" width="960" height="400" rx="12"/>
+
+  <!-- phase labels -->
+  <text class="s" x="40" y="44">EVENING · YOU</text>
+  <text class="s" x="230" y="44">OVERNIGHT · FREESHIFT, ONE TASK AT A TIME</text>
+  <text class="s" x="790" y="44">MORNING · YOU</text>
+
+  <!-- night band -->
+  <rect class="night" x="214" y="60" width="548" height="300" rx="12"/>
+
+  <!-- 1. queue -->
+  <rect class="card" x="30" y="120" width="160" height="110" rx="10"/>
+  <text class="h" x="46" y="150">Write the queue</text>
+  <text class="m" x="46" y="176">TASKS_QUEUE.json</text>
+  <text class="m" x="46" y="196">specs/*.md</text>
+  <text class="t" x="46" y="216">small, specified tasks</text>
+
+  <!-- 2. agent -->
+  <rect class="card" x="240" y="120" width="170" height="110" rx="10"/>
+  <text class="h" x="256" y="150">Agent codes it</text>
+  <text class="t" x="256" y="176">in a Docker sandbox</text>
+  <text class="m" x="256" y="200">model 1 → 2 → 3</text>
+  <text class="t" x="256" y="218">from your pool</text>
+
+  <!-- 3. verify -->
+  <rect class="card" x="450" y="120" width="140" height="110" rx="10"/>
+  <text class="h" x="466" y="150">Your tests</text>
+  <text class="m" x="466" y="176">verify_cmd</text>
+  <text class="t" x="466" y="200">they decide,</text>
+  <text class="t" x="466" y="218">not the agent</text>
+
+  <!-- 4. commit -->
+  <rect class="pass" x="618" y="120" width="128" height="110" rx="10"/>
+  <text class="h ok" x="634" y="150">Pass</text>
+  <text class="t" x="634" y="176">one commit on</text>
+  <text class="m" x="634" y="200">relay/v1</text>
+  <text class="t" x="634" y="218">next task</text>
+
+  <!-- 5. morning -->
+  <rect class="card" x="780" y="120" width="160" height="110" rx="10"/>
+  <text class="h" x="796" y="150">Review &amp; merge</text>
+  <text class="t" x="796" y="176">one branch,</text>
+  <text class="t" x="796" y="196">one commit per task.</text>
+  <text class="t" x="796" y="216">You always merge.</text>
+
+  <!-- arrows -->
+  <path class="line" d="M190,175 L236,175" marker-end="url(#a)"/>
+  <path class="line" d="M410,175 L446,175" marker-end="url(#a)"/>
+  <path class="line" d="M590,175 L614,175" marker-end="url(#a)"/>
+  <path class="line" d="M746,175 L776,175" marker-end="url(#a)"/>
+
+  <!-- fail loop -->
+  <path class="lineno" d="M520,230 L520,290 L325,290 L325,234" marker-end="url(#r)"/>
+  <rect class="fail" x="330" y="272" width="180" height="36" rx="8"/>
+  <text class="t no" x="342" y="295">Fail: discard, next model</text>
+  <text class="t" x="240" y="338">All models fail → the task is marked blocked, the queue goes on.</text>
+
+  <text class="m" x="30" y="384">freeshift never pushes your base branch and never uses --force.</text>
+</svg>

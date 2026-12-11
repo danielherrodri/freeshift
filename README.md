@@ -10,15 +10,7 @@ pass. In the morning you review one branch and merge what you like.
 
 [Español](README.es.md)
 
-```
-TASKS_QUEUE.json ──► watchdog.sh ──► agent in Docker (model 1 → 2 → 3)
-   (reviewed,           │                 │
-    immutable)          │                 ▼
-                        │           verify_cmd passes? ── no ──► reset, next model
-                        │                 │ yes
-                        ▼                 ▼
-              state/status.json     one commit on relay/v1 ──► (optional) draft PR
-```
+![How freeshift works: you write a queue in the evening; overnight an agent in a Docker sandbox codes each task and your tests decide; a pass becomes one commit on relay/v1, a fail is discarded and the next model tries; in the morning you review and merge.](docs/freeshift-flow.svg)
 
 ## Why another agent runner?
 
