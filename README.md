@@ -27,6 +27,7 @@ and others. freeshift is deliberately smaller and stricter:
 - **Model pools with fallback.** A task that one model can't finish goes to the next one.
   Built for the free models in OpenCode, but any CLI works (Claude Code, Codex, Aider).
 - **Your tests decide.** A change is committed only if `verify_cmd` passes. Otherwise it is thrown away.
+  The tests run in the sandbox too, because the agent may have written them.
 - **Circuit breaker.** If models start dying in one second (a broken setup, an expired login),
   the run stops instead of marking your whole queue as failed.
 - **Agents can't grade themselves.** The queue is frozen at start, the status file is hidden
@@ -51,7 +52,7 @@ cp /path/to/freeshift/examples/TASKS_QUEUE.json ops/relay/
 cp -R /path/to/freeshift/examples/specs ops/relay/specs
 python3 ops/relay/queue.py validate
 
-# 3. Build the sandbox image (add your stack's toolchain to it)
+# 3. Build the sandbox image (add what your verify_cmd needs: it runs in there too)
 docker build -f /path/to/freeshift/docker/Dockerfile.worker -t freeshift-worker:latest .
 
 # 4. Commit, then make the isolated clone on relay/v1
@@ -147,7 +148,8 @@ passed into the container (`doctor.sh` fails if you try).
 | Agent breaks your working copy | Works in a separate clone made by `bootstrap.sh`; refuses to run anywhere else. |
 | Agent pushes or force-pushes | The relay pushes only `relay/*`, never `--force`, never the base branch. |
 | Agent marks its own work done | Queue frozen at start; status hidden from the container; relay-folder edits discarded. |
-| Agent reads your secrets | Docker with dropped capabilities, no host env except names you list. |
+| Agent reads your secrets | Docker with dropped capabilities, no host env except names you list. `verify_cmd` runs in the same sandbox. |
+| A stuck agent keeps running | Every container is named and removed after its attempt; leftovers from a crash are removed at start. |
 | Bad change slips in | Kept only if `verify_cmd` passes; one commit per task, easy to revert. |
 | A broken setup burns the queue | Circuit breaker stops the run and blames no task. |
 
@@ -173,6 +175,7 @@ Run `doctor.sh`, then start again. No task was marked as failed.
 bash tests/test_runner.sh                 # placeholder substitution
 python3 -m unittest discover -s tests     # queue logic
 bash tests/e2e.sh                         # full run with a fake agent, no Docker
+bash tests/e2e-docker.sh                  # the same in Docker mode (build the worker image first)
 ```
 
 ## License

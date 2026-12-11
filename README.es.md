@@ -28,6 +28,7 @@ y otras. freeshift es a propósito más chico y más estricto:
 - **Grupos de modelos con relevo.** Si un modelo no termina una tarea, pasa al siguiente.
   Pensado para los modelos gratuitos de OpenCode, pero sirve con cualquier CLI (Claude Code, Codex, Aider).
 - **Tus pruebas deciden.** Un cambio solo se guarda si pasa `verify_cmd`. Si no, se tira.
+  Las pruebas también corren dentro del sandbox, porque el agente pudo haberlas escrito.
 - **Cortacircuitos.** Si los modelos empiezan a morir en un segundo (configuración rota,
   sesión vencida), la corrida se detiene en vez de marcar toda tu cola como fallida.
 - **El agente no se califica solo.** La cola se congela al empezar, el archivo de estado
@@ -52,7 +53,7 @@ cp /ruta/a/freeshift/examples/TASKS_QUEUE.json ops/relay/
 cp -R /ruta/a/freeshift/examples/specs ops/relay/specs
 python3 ops/relay/queue.py validate
 
-# 3. Construye la imagen del sandbox (agrégale las herramientas de tu stack)
+# 3. Construye la imagen del sandbox (agrégale lo que necesita tu verify_cmd: ahí corre también)
 docker build -f /ruta/a/freeshift/docker/Dockerfile.worker -t freeshift-worker:latest .
 
 # 4. Haz commit y crea el clon aislado en relay/v1
