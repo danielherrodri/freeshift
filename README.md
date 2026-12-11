@@ -54,6 +54,7 @@ python3 ops/relay/queue.py validate
 
 # 3. Build the sandbox image (add what your verify_cmd needs: it runs in there too)
 docker build -f /path/to/freeshift/docker/Dockerfile.worker -t freeshift-worker:latest .
+#    (or start yours from the prebuilt one: FROM ghcr.io/danielherrodri/freeshift-worker:latest)
 
 # 4. Commit, then make the isolated clone on relay/v1
 git add ops/relay && git commit -m "Add freeshift"
