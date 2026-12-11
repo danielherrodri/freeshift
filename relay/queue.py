@@ -1,0 +1,290 @@
+#!/usr/bin/env python3
+"""freeshift queue: an immutable task list plus a mutable status file.
+
+TASKS_QUEUE.json is reviewed and committed like code. It never changes while
+the relay runs. Everything that changes (status, attempts, models, commits)
+lives in state/status.json, which is git-ignored and locked on every write.
+
+Commands:
+  validate                  check ids, specs, dependencies and cycles
+  summary                   counts per status, plus blocked tasks
+  next                      print the next runnable task id (exit 3 if none)
+  pools                     print the model pools the tasks use
+  get ID FIELD              print one task field (defaults applied)
+  prompt ID                 print the full prompt sent to the agent
+  mark ID STATUS [--model M] [--commit SHA] [--note TEXT] [--attempt]
+  unblock ID|--all          move blocked tasks back to pending
+  recover                   move tasks left "running" by a crash back to pending
+  reset                     forget all status (asks no questions; keep a copy)
+"""
+from __future__ import annotations
+
+import argparse
+import contextlib
+import datetime as dt
+import fcntl
+import json
+import os
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+QUEUE = Path(os.environ.get("RELAY_QUEUE", HERE / "TASKS_QUEUE.json"))
+SPECS = Path(os.environ.get("RELAY_SPECS_DIR", HERE / "specs"))
+STATE = Path(os.environ.get("RELAY_STATE_DIR", HERE / "state"))
+STATUS = STATE / "status.json"
+
+STATUSES = ("pending", "running", "done", "blocked", "skipped")
+DEFAULTS = {
+    "pool": "code",
+    "verify_cmd": "",
+    "max_attempts": None,  # falls back to RELAY_MAX_ATTEMPTS
+    "depends_on": [],
+    "host": False,         # host tasks are skipped by the relay, done by a human
+}
+
+PROMPT_RULES = """\
+## Rules for this task
+- Work only on this task. Touch only the files it needs.
+- Do not commit, push, or change git config. The relay commits for you.
+- Do not edit the relay itself (the folder that holds TASKS_QUEUE.json).
+- Never print, create or commit secrets, tokens or .env files.
+- When you finish, this command must pass from the repo root:
+"""
+
+
+def now() -> str:
+    return dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def load_queue() -> dict:
+    try:
+        data = json.loads(QUEUE.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        sys.exit(f"queue not found: {QUEUE}")
+    except json.JSONDecodeError as exc:
+        sys.exit(f"{QUEUE} is not valid JSON: {exc}")
+    return data
+
+
+def tasks_by_id(data: dict) -> dict[str, dict]:
+    defaults = {**DEFAULTS, **data.get("defaults", {})}
+    out: dict[str, dict] = {}
+    for raw in data.get("tasks", []):
+        task = {**defaults, **raw}
+        out[task["id"]] = task
+    return out
+
+
+@contextlib.contextmanager
+def locked_status():
+    STATE.mkdir(parents=True, exist_ok=True)
+    lock = open(STATE / ".lock", "w")
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    try:
+        status = json.loads(STATUS.read_text()) if STATUS.exists() else {}
+        yield status
+        tmp = STATUS.with_suffix(".tmp")
+        tmp.write_text(json.dumps(status, indent=2, sort_keys=True) + "\n")
+        tmp.replace(STATUS)
+    finally:
+        fcntl.flock(lock, fcntl.LOCK_UN)
+        lock.close()
+
+
+def read_status() -> dict:
+    return json.loads(STATUS.read_text()) if STATUS.exists() else {}
+
+
+def state_of(status: dict, tid: str) -> str:
+    return status.get(tid, {}).get("status", "pending")
+
+
+def spec_path(spec_id: str) -> Path:
+    return SPECS / f"{spec_id}.md"
+
+
+# --------------------------------------------------------------------------
+def cmd_validate(_args) -> int:
+    data = load_queue()
+    errors: list[str] = []
+    seen: set[str] = set()
+    raw_tasks = data.get("tasks")
+    if not isinstance(raw_tasks, list) or not raw_tasks:
+        errors.append("'tasks' must be a non-empty list")
+        raw_tasks = []
+    for i, t in enumerate(raw_tasks):
+        tid = t.get("id")
+        if not tid:
+            errors.append(f"task #{i} has no id")
+            continue
+        if tid in seen:
+            errors.append(f"{tid}: duplicate id")
+        seen.add(tid)
+        if not t.get("title"):
+            errors.append(f"{tid}: missing title")
+        if not (t.get("prompt") or t.get("spec")):
+            errors.append(f"{tid}: needs 'prompt' or 'spec'")
+        if t.get("spec") and not spec_path(t["spec"]).is_file():
+            errors.append(f"{tid}: spec file {spec_path(t['spec'])} not found")
+    tasks = tasks_by_id(data)
+    for tid, t in tasks.items():
+        if not t["host"] and not t["verify_cmd"]:
+            errors.append(f"{tid}: no verify_cmd (set one in the task or in defaults)")
+        for dep in t["depends_on"]:
+            if dep not in tasks:
+                errors.append(f"{tid}: depends on unknown task {dep}")
+    # cycle check (DFS)
+    color: dict[str, int] = {}
+
+    def visit(n: str, path: list[str]) -> None:
+        color[n] = 1
+        for d in tasks[n]["depends_on"]:
+            if d not in tasks:
+                continue
+            if color.get(d) == 1:
+                errors.append("dependency cycle: " + " -> ".join(path + [d]))
+            elif color.get(d) is None:
+                visit(d, path + [d])
+        color[n] = 2
+
+    for n in tasks:
+        if color.get(n) is None:
+            visit(n, [n])
+    for e in errors:
+        print("ERROR", e)
+    specs = len({t["spec"] for t in tasks.values() if t.get("spec")})
+    print(f"{len(tasks)} tasks, {specs} specs, {len(errors)} errors")
+    return 1 if errors else 0
+
+
+def cmd_summary(_args) -> int:
+    tasks = tasks_by_id(load_queue())
+    status = read_status()
+    counts = {s: 0 for s in STATUSES}
+    for tid in tasks:
+        counts[state_of(status, tid)] += 1
+    print(" ".join(f"{k}={v}" for k, v in counts.items()))
+    for tid in tasks:
+        st = status.get(tid, {})
+        if st.get("status") == "blocked":
+            print(f"  blocked {tid}: {st.get('note', '')}")
+    return 0
+
+
+def next_task(tasks: dict, status: dict) -> str | None:
+    for tid, t in tasks.items():
+        if t["host"] or state_of(status, tid) != "pending":
+            continue
+        if all(state_of(status, d) in ("done", "skipped") for d in t["depends_on"]):
+            return tid
+    return None
+
+
+def cmd_next(_args) -> int:
+    tid = next_task(tasks_by_id(load_queue()), read_status())
+    if tid is None:
+        return 3
+    print(tid)
+    return 0
+
+
+def cmd_pools(_args) -> int:
+    print(" ".join(sorted({t["pool"] for t in tasks_by_id(load_queue()).values() if not t["host"]})))
+    return 0
+
+
+def cmd_get(args) -> int:
+    t = tasks_by_id(load_queue()).get(args.id)
+    if t is None:
+        sys.exit(f"unknown task {args.id}")
+    val = t.get(args.field, "")
+    print(json.dumps(val) if isinstance(val, (list, dict, bool)) else ("" if val is None else val))
+    return 0
+
+
+def cmd_prompt(args) -> int:
+    t = tasks_by_id(load_queue()).get(args.id)
+    if t is None:
+        sys.exit(f"unknown task {args.id}")
+    parts = [f"# Task {t['id']}: {t['title']}", ""]
+    if t.get("prompt"):
+        parts += [t["prompt"].strip(), ""]
+    if t.get("spec"):
+        parts += [f"## Spec {t['spec']}", spec_path(t["spec"]).read_text(encoding="utf-8").strip(), ""]
+    parts += [PROMPT_RULES + f"    {t['verify_cmd']}", ""]
+    print("\n".join(parts))
+    return 0
+
+
+def cmd_mark(args) -> int:
+    if args.status not in STATUSES:
+        sys.exit(f"status must be one of {STATUSES}")
+    tasks = tasks_by_id(load_queue())
+    if args.id not in tasks:
+        sys.exit(f"unknown task {args.id}")
+    with locked_status() as status:
+        st = status.setdefault(args.id, {"status": "pending", "attempts": 0})
+        st["status"] = args.status
+        st["updated"] = now()
+        if args.attempt:
+            st["attempts"] = st.get("attempts", 0) + 1
+        if args.model:
+            st["last_model"] = args.model
+        if args.commit:
+            st["commit"] = args.commit
+        if args.note is not None:
+            st["note"] = args.note
+    return 0
+
+
+def cmd_unblock(args) -> int:
+    if not args.all and not args.id:
+        sys.exit("give a task id or --all")
+    with locked_status() as status:
+        for tid, st in status.items():
+            if st.get("status") in ("blocked", "running") and (args.all or tid == args.id):
+                st.update(status="pending", attempts=0, note="unblocked " + now())
+                print("unblocked", tid)
+    return 0
+
+
+def cmd_recover(_args) -> int:
+    with locked_status() as status:
+        for tid, st in status.items():
+            if st.get("status") == "running":
+                st.update(status="pending", note="recovered after crash " + now())
+                print("recovered", tid)
+    return 0
+
+
+def cmd_reset(_args) -> int:
+    if STATUS.exists():
+        backup = STATUS.with_name(f"status.{dt.datetime.now():%Y%m%d-%H%M%S}.json")
+        STATUS.replace(backup)
+        print("old status saved as", backup.name)
+    return 0
+
+
+def main() -> int:
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("validate")
+    sub.add_parser("summary")
+    sub.add_parser("next")
+    sub.add_parser("pools")
+    g = sub.add_parser("get"); g.add_argument("id"); g.add_argument("field")
+    pr = sub.add_parser("prompt"); pr.add_argument("id")
+    m = sub.add_parser("mark"); m.add_argument("id"); m.add_argument("status")
+    m.add_argument("--model"); m.add_argument("--commit"); m.add_argument("--note")
+    m.add_argument("--attempt", action="store_true")
+    u = sub.add_parser("unblock"); u.add_argument("id", nargs="?")
+    u.add_argument("--all", action="store_true")
+    sub.add_parser("recover")
+    sub.add_parser("reset")
+    args = p.parse_args()
+    return globals()[f"cmd_{args.cmd}"](args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

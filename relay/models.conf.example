@@ -1,0 +1,13 @@
+# freeshift model pools: one "pool model" pair per line, tried in order.
+# A task picks its pool with "pool" (default: code). When a model fails or its
+# change does not pass verify_cmd, the next model in the pool gets the task.
+#
+# Model ids depend on your runner. List what your CLI really offers first:
+#   opencode models      (OpenCode)
+# Free models come and go: check the list again before a long run.
+
+code  opencode/big-pickle
+code  opencode/your-second-free-model
+code  opencode/your-third-free-model
+
+docs  opencode/your-docs-model

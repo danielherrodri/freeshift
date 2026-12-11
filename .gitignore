@@ -1,0 +1,6 @@
+relay/state/
+relay/relay.env
+relay/models.conf
+relay/.relay-clone
+__pycache__/
+*.pyc

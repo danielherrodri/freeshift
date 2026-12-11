@@ -1,0 +1,37 @@
+{
+  "version": 1,
+  "defaults": {
+    "pool": "code",
+    "verify_cmd": "npm test --silent",
+    "max_attempts": 3
+  },
+  "tasks": [
+    {
+      "id": "T01",
+      "title": "Add a health check endpoint",
+      "spec": "SPEC-01",
+      "prompt": "Add GET /healthz that returns {\"ok\": true} with status 200, plus a test for it."
+    },
+    {
+      "id": "T02",
+      "title": "Validate the signup form on the server",
+      "spec": "SPEC-02",
+      "depends_on": ["T01"],
+      "verify_cmd": "npm test --silent -- signup"
+    },
+    {
+      "id": "T03",
+      "title": "Write the API section of the README",
+      "pool": "docs",
+      "depends_on": ["T01", "T02"],
+      "prompt": "Document every route in src/routes in README.md under '## API'. Do not change code.",
+      "verify_cmd": "grep -q '^## API' README.md"
+    },
+    {
+      "id": "T04",
+      "title": "Create the production database",
+      "host": true,
+      "prompt": "Host task: a human does this. The relay skips it and the tasks that depend on it wait."
+    }
+  ]
+}
