@@ -34,6 +34,7 @@ bash tests/test_install.sh
 bash tests/test_runner.sh
 python3 -m unittest discover -s tests
 bash tests/e2e.sh
+bash tests/e2e-parallel.sh
 # Docker mode, if you touched the sandbox (needs the worker image):
 docker build -f docker/Dockerfile.worker -t freeshift-worker:latest .
 bash tests/e2e-docker.sh

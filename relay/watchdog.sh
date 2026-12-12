@@ -4,41 +4,82 @@
 #   tmux new -s myproject-relay
 #   bash ops/relay/watchdog.sh
 #   (Ctrl+B, then D to detach)
+# With RELAY_PARALLEL=N (N > 1) it runs up to N independent tasks at once.
+# It then also starts itself as "watchdog.sh --worker TASK" for each task;
+# that form is internal, do not call it by hand.
 # shellcheck shell=bash
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
-ROOT="$(repo_root)"
-REL_RELAY="${RELAY_DIR#"$ROOT"/}"
+ROOT="$(repo_root)"                       # a worker's own clone in --worker mode
+REL_RELAY="${RELAY_DIR#"$(clone_root)"/}"
 
-# One watchdog per clone.
-exec 9>"$STATE_DIR/watchdog.lock"
-flock -n 9 || die "another watchdog is already running in this clone"
+WORKER_TID=""
+if [[ "${1:-}" == "--worker" ]]; then
+  [[ -n "${2:-}" && -n "${RELAY_WORK_ROOT:-}" ]] || die "--worker is internal to parallel mode"
+  WORKER_TID="$2"
+fi
 
-guard_clone
-sandbox_cleanup   # containers left by a crashed or killed earlier run
-queue validate >/dev/null || { queue validate; die "queue is invalid"; }
+[[ "$RELAY_PARALLEL" =~ ^[1-9][0-9]*$ ]] || die "RELAY_PARALLEL must be a whole number >= 1 (got '$RELAY_PARALLEL')"
 
-# Freeze the queue and specs for this run, outside the agent's reach.
-rm -rf "$STATE_DIR/run"; mkdir -p "$STATE_DIR/run"
-cp "$RELAY_QUEUE" "$STATE_DIR/run/TASKS_QUEUE.json"
-if [[ -d "$RELAY_SPECS_DIR" ]]; then cp -R "$RELAY_SPECS_DIR" "$STATE_DIR/run/specs"; fi
-export RELAY_QUEUE="$STATE_DIR/run/TASKS_QUEUE.json" RELAY_SPECS_DIR="$STATE_DIR/run/specs" RELAY_STATE_DIR="$STATE_DIR"
-queue recover >/dev/null
+if [[ -z "$WORKER_TID" ]]; then
+  # One watchdog per clone.
+  exec 9>"$STATE_DIR/watchdog.lock"
+  flock -n 9 || die "another watchdog is already running in this clone"
 
-START_TS=$(date +%s)
+  guard_clone
+  sandbox_cleanup   # containers left by a crashed or killed earlier run
+  queue validate >/dev/null || { queue validate; die "queue is invalid"; }
+
+  # Freeze the queue and specs for this run, outside the agent's reach.
+  rm -rf "$STATE_DIR/run"; mkdir -p "$STATE_DIR/run"
+  cp "$RELAY_QUEUE" "$STATE_DIR/run/TASKS_QUEUE.json"
+  if [[ -d "$RELAY_SPECS_DIR" ]]; then cp -R "$RELAY_SPECS_DIR" "$STATE_DIR/run/specs"; fi
+  export RELAY_QUEUE="$STATE_DIR/run/TASKS_QUEUE.json" RELAY_SPECS_DIR="$STATE_DIR/run/specs" RELAY_STATE_DIR="$STATE_DIR"
+  queue recover >/dev/null
+else
+  # Worker mode: the main watchdog already froze the queue; use its copy.
+  export RELAY_QUEUE="$STATE_DIR/run/TASKS_QUEUE.json" RELAY_SPECS_DIR="$STATE_DIR/run/specs"
+fi
+
+START_TS="${RELAY_START_TS:-$(date +%s)}"
 INFRA_FAILS=0
 DONE_THIS_RUN=0
 STOP_REASON="queue finished"
 
 on_exit() {
   local rc=$?
+  stop_workers
   sandbox_cleanup
   log "watchdog stopped ($STOP_REASON). $(queue summary | head -1)"
   notify "freeshift: stopped ($STOP_REASON). $(queue summary | head -1)"
   exit "$rc"
 }
-trap on_exit EXIT
-trap 'STOP_REASON="interrupted"; exit 130' INT TERM
+
+# Parallel mode: workers still running when the watchdog stops (Ctrl+C, a
+# fatal error). Each runs in its own session, so its agent, `timeout` and
+# docker CLI all get the signal; sandbox_cleanup then removes the containers.
+declare -A WORKER_PID=() WORKER_POOL=() MERGE_TRIES=()
+stop_workers() {
+  local tid pid
+  ((${#WORKER_PID[@]})) || return 0
+  for tid in "${!WORKER_PID[@]}"; do
+    pid="${WORKER_PID[$tid]}"
+    pkill -TERM -s "$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true
+  done
+  sleep 2
+  for tid in "${!WORKER_PID[@]}"; do
+    pid="${WORKER_PID[$tid]}"
+    pkill -KILL -s "$pid" 2>/dev/null || kill -KILL "$pid" 2>/dev/null || true
+    queue mark "$tid" pending --note "watchdog stopped while it ran" || true
+    rm -rf "$STATE_DIR/workers/$tid"
+  done
+  WORKER_PID=()
+}
+
+if [[ -z "$WORKER_TID" ]]; then
+  trap on_exit EXIT
+  trap 'STOP_REASON="interrupted"; exit 130' INT TERM
+fi
 
 restore() {
   local base="$1"
@@ -93,7 +134,7 @@ run_task() {
     model=""
     for ((k = 0; k < ${#models[@]}; k++)); do
       pick="${models[$(((attempt - 1 + k) % ${#models[@]}))]}"
-      if [[ -z "${quota_out[$pick]:-}" ]]; then model="$pick"; break; fi
+      if [[ -z "${quota_out[$pick]:-}" ]] && ! quota_is_out "$pick"; then model="$pick"; break; fi
     done
     if [[ -z "$model" ]]; then
       quota_waits=$((quota_waits + 1))
@@ -115,6 +156,8 @@ run_task() {
     try=$((try + 1))
     logf="$STATE_DIR/logs/$tid-$attempt-${model//[\/:]/_}.log"
     [[ -f "$logf" ]] && logf="$STATE_DIR/logs/$tid-$attempt-${model//[\/:]/_}-$try.log"
+    # A task re-run after a merge conflict must not overwrite its earlier logs.
+    k=2; while [[ -f "$logf" ]]; do logf="${logf%.log}.$k.log"; k=$((k + 1)); done
     if is_agy "$model" && [[ "$AGY_SANDBOX" != "1" ]]; then
       inner="$(render_attempt "$model" "$(cat "$prompt_host")" "$prompt_host")" \
         || die "RELAY_AGY_RUNNER template is broken; run doctor.sh"
@@ -141,6 +184,7 @@ run_task() {
       restore "$base"
       INFRA_FAILS=0   # it reached the provider: the setup works
       quota_out[$model]=1
+      quota_mark "$model"   # parallel mode: the other workers skip it too
       ((attempt--)) || true
       continue
     fi
@@ -174,7 +218,7 @@ run_task() {
       # Some CLIs print the quota error and still exit 0.
       if is_quota_error "$logf" "$rc"; then
         log "$tid: $model made no changes and reported it is out of quota; not counted as a failure"
-        restore "$base"; quota_out[$model]=1
+        restore "$base"; quota_out[$model]=1; quota_mark "$model"
         ((attempt--)) || true
         continue
       fi
@@ -203,6 +247,14 @@ run_task() {
       commit -q -m "$tid: $title" -m "Model: $model
 Attempt: $attempt
 Verified with: $verify"
+    if [[ -n "$WORKER_TID" ]]; then
+      # Parallel mode: the main watchdog merges it into the relay branch.
+      mkdir -p "$STATE_DIR/results"
+      printf '%s %s %s\n' "$(git -C "$ROOT" rev-parse HEAD)" "$base" "$model" >"$STATE_DIR/results/$tid"
+      queue mark "$tid" running --note "verified with $model in ${elapsed}s; waiting to be merged"
+      log "$tid: verified with $model; handing over to be merged"
+      return 0
+    fi
     queue mark "$tid" "done" --commit "$(git -C "$ROOT" rev-parse --short HEAD)" --note "ok in ${elapsed}s"
     log "$tid: done with $model"
     notify "freeshift: $tid done ($model)"
@@ -215,10 +267,161 @@ Verified with: $verify"
   notify "freeshift: $tid blocked after $max_attempts attempts"
 }
 
+if [[ -n "$WORKER_TID" ]]; then
+  # Worker mode: one task in its own clone, then exit. Exit codes tell the
+  # main watchdog what happened: 0 (verified or blocked), 75 (out of quota),
+  # 2 (circuit breaker), anything else (fatal).
+  run_task "$WORKER_TID"
+  exit 0
+fi
+
+# ---------------------------------------------------------------------------
+# Parallel mode (RELAY_PARALLEL > 1)
+#
+# The main watchdog schedules, the workers work. Each worker gets a fresh local
+# clone of the relay branch under state/workers/TASK and runs the same
+# run_task as serial mode there (attempts, fallback, quota, verify, one
+# commit). The main watchdog then merges the commits into the relay branch one
+# at a time: a fast-forward when nothing landed meanwhile, otherwise a
+# cherry-pick followed by verify_cmd again, on top of what landed. A conflict
+# or a failing re-verify sends the task back to pending, to run again on top
+# of the new commits; after RELAY_MERGE_RETRIES re-runs it is blocked.
+# ---------------------------------------------------------------------------
+PAR_RC=0
+
+start_worker() {
+  local tid="$1" pool="$2" wdir="$STATE_DIR/workers/$1"
+  rm -rf "$wdir" "$STATE_DIR/results/$tid"
+  git clone -q "$ROOT" "$wdir"      # local clone: objects hard-linked, real .git for the agent
+  git -C "$wdir" remote remove origin
+  queue mark "$tid" running --note "worker started"
+  log "$tid: worker started (pool $pool)"
+  RELAY_WORK_ROOT="$wdir" RELAY_START_TS="$START_TS" \
+    setsid bash "$RELAY_DIR/watchdog.sh" --worker "$tid" </dev/null 9>&- &
+  WORKER_PID[$tid]=$!
+  WORKER_POOL[$tid]="$pool"
+}
+
+# requeue TASK WHY: back to pending to run again on the new commits, or blocked.
+requeue() {
+  local tid="$1" why="$2" n
+  n=$((${MERGE_TRIES[$tid]:-0} + 1)); MERGE_TRIES[$tid]=$n
+  if ((n > RELAY_MERGE_RETRIES)); then
+    queue mark "$tid" blocked --note "$why; still failing after $RELAY_MERGE_RETRIES re-run(s)"
+    log "$tid: blocked ($why)"
+    notify "freeshift: $tid blocked ($why)"
+  else
+    queue mark "$tid" pending --note "$why; runs again on top of the new commits"
+    log "$tid: $why; it runs again on top of the new commits"
+  fi
+}
+
+merge_result() {
+  local tid="$1" wdir="$STATE_DIR/workers/$1" sha wbase model before verify vcmd vrc title
+  read -r sha wbase model <"$STATE_DIR/results/$tid"
+  before="$(git -C "$ROOT" rev-parse HEAD)"
+  git -C "$ROOT" fetch -q "$wdir" HEAD
+  [[ "$(git -C "$ROOT" rev-parse FETCH_HEAD)" == "$sha" ]] || die "$tid: worker result does not match its clone"
+  if [[ "$before" == "$wbase" ]]; then
+    git -C "$ROOT" merge -q --ff-only FETCH_HEAD
+  else
+    if ! git -C "$ROOT" -c user.name="${RELAY_GIT_NAME:-freeshift}" -c user.email="${RELAY_GIT_EMAIL:-freeshift@localhost}" \
+      cherry-pick FETCH_HEAD >>"$WATCHDOG_LOG" 2>&1; then
+      git -C "$ROOT" cherry-pick --abort 2>/dev/null || true
+      git -C "$ROOT" reset --hard -q "$before"; git -C "$ROOT" clean -fdq
+      requeue "$tid" "merge conflict with tasks that finished first"
+      return 0
+    fi
+    # It applied, but was only verified alone: check it again with the rest.
+    verify="$(queue get "$tid" verify_cmd)"
+    vcmd="$(sandbox_wrap "$verify" "" "freeshift-$$-$tid-merge")"
+    if timeout --kill-after=30 "$VERIFY_TIMEOUT" bash -c "$vcmd" >>"$STATE_DIR/logs/$tid-merge.log" 2>&1; then vrc=0; else vrc=$?; fi
+    sandbox_kill "freeshift-$$-$tid-merge"
+    if [[ $vrc -ne 0 ]]; then
+      git -C "$ROOT" reset --hard -q "$before"; git -C "$ROOT" clean -fdq
+      requeue "$tid" "verify failed ($vrc) after merging on top of newer commits"
+      return 0
+    fi
+    git -C "$ROOT" checkout -q -- .
+    git -C "$ROOT" clean -fdq
+  fi
+  title="$(queue get "$tid" title)"
+  queue mark "$tid" "done" --commit "$(git -C "$ROOT" rev-parse --short HEAD)" --note "ok with $model, merged"
+  log "$tid: done with $model ($title), merged into $(git -C "$ROOT" rev-parse --abbrev-ref HEAD)"
+  notify "freeshift: $tid done ($model)"
+  DONE_THIS_RUN=$((DONE_THIS_RUN + 1))
+}
+
+# A worker exited: merge its commit, or decide whether the run goes on.
+reap_workers() {
+  local tid pid rc
+  for tid in "${!WORKER_PID[@]}"; do
+    pid="${WORKER_PID[$tid]}"
+    if kill -0 "$pid" 2>/dev/null; then continue; fi
+    rc=0; wait "$pid" || rc=$?
+    unset "WORKER_PID[$tid]" "WORKER_POOL[$tid]"
+    case "$rc" in
+      0) if [[ -f "$STATE_DIR/results/$tid" ]]; then merge_result "$tid"; fi ;;  # else blocked
+      75) PAR_RC=75; STOP_REASON="out of quota; $tid left pending for the next run" ;;
+      2) PAR_RC=2; STOP_REASON="circuit breaker in the worker for $tid; see its logs" ;;
+      *) PAR_RC=1; STOP_REASON="worker for $tid failed (exit $rc); see $WATCHDOG_LOG"
+         queue mark "$tid" pending --note "worker failed (exit $rc)" ;;
+    esac
+    rm -rf "$STATE_DIR/workers/$tid" "$STATE_DIR/results/$tid"
+  done
+}
+
+run_parallel() {
+  local stopping="" tid pool n busy ready
+  rm -rf "$STATE_DIR/workers" "$STATE_DIR/results" "$STATE_DIR/quota"
+  log "parallel mode: up to $RELAY_PARALLEL tasks at once${RELAY_POOL_PARALLEL:+ (per pool: $RELAY_POOL_PARALLEL)}"
+  while true; do
+    reap_workers
+    if [[ -z "$stopping" ]]; then
+      if ((PAR_RC != 0)); then stopping=1
+      elif (($(date +%s) - START_TS > RELAY_MAX_HOURS * 3600)); then
+        STOP_REASON="time budget of ${RELAY_MAX_HOURS}h used"; stopping=1
+      elif ((RELAY_MAX_TASKS > 0 && DONE_THIS_RUN >= RELAY_MAX_TASKS)); then
+        STOP_REASON="task budget of $RELAY_MAX_TASKS reached"; stopping=1
+      fi
+      [[ -z "$stopping" ]] || log "no new tasks: $STOP_REASON; waiting for ${#WORKER_PID[@]} running task(s)"
+    fi
+    ready=0
+    if [[ -z "$stopping" ]]; then
+      while read -r tid pool; do
+        [[ -n "$tid" ]] || continue
+        ready=$((ready + 1))
+        ((${#WORKER_PID[@]} < RELAY_PARALLEL)) || break
+        if ((RELAY_MAX_TASKS > 0 && DONE_THIS_RUN + ${#WORKER_PID[@]} >= RELAY_MAX_TASKS)); then break; fi
+        busy=0
+        for n in "${WORKER_POOL[@]}"; do [[ "$n" == "$pool" ]] && busy=$((busy + 1)); done
+        ((busy < $(pool_cap "$pool"))) || continue
+        pool_has_quota "$pool" || continue   # its models are resting; a later loop retries
+        start_worker "$tid" "$pool"
+      done < <(queue ready)
+    fi
+    if ((${#WORKER_PID[@]} == 0)); then
+      [[ -z "$stopping" ]] || break
+      if ((ready == 0)); then STOP_REASON="no runnable tasks left"; break; fi
+    fi
+    sleep 1
+  done
+}
+
 log "watchdog started in $ROOT on $(git -C "$ROOT" rev-parse --abbrev-ref HEAD)"
 notify "freeshift: watchdog started. $(queue summary | head -1)"
 
-while true; do
+if is_parallel; then
+  [[ -f "$RELAY_MODELS" ]] || die "missing $RELAY_MODELS (copy models.conf.example)"
+  command -v setsid >/dev/null || die "parallel mode needs setsid (util-linux)"
+  for item in $RELAY_POOL_PARALLEL; do
+    [[ "$item" =~ ^[A-Za-z0-9_.-]+=[1-9][0-9]*$ ]] || die "RELAY_POOL_PARALLEL entry '$item' is not POOL=N"
+  done
+  run_parallel
+  ((PAR_RC == 0)) || exit "$PAR_RC"
+fi
+
+while ! is_parallel; do
   if (($(date +%s) - START_TS > RELAY_MAX_HOURS * 3600)); then
     STOP_REASON="time budget of ${RELAY_MAX_HOURS}h used"; break
   fi

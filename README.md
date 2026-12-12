@@ -105,6 +105,7 @@ Small tasks win. A good task fits in one spec of under 80 lines and one test com
 ```bash
 python3 ops/relay/queue.py validate        # check the queue
 python3 ops/relay/queue.py summary         # counts and blocked tasks
+python3 ops/relay/queue.py ready           # tasks that could start now, with their pool
 python3 ops/relay/queue.py prompt T01      # see exactly what the agent gets
 python3 ops/relay/queue.py unblock T07     # or: unblock --all
 tail -f ops/relay/state/watchdog.log       # follow the run
@@ -125,6 +126,7 @@ Everything is in `relay.env` (git-ignored, no secrets). The important ones:
 | `RELAY_QUOTA_BACKOFF` / `RELAY_QUOTA_MAX_WAITS` | 900 s / 4 | Wait when the whole pool is out of quota, and how many waits per task before it is left pending. |
 | `RELAY_QUOTA_RE` | 429, rate limit, quota... | Extended regex (case-insensitive) searched in the last `RELAY_QUOTA_TAIL` (40) lines of a failed attempt. |
 | `USE_AGY` / `AGY_SANDBOX` | 0 / 0 | 1 = Antigravity's `agy` goes first in every pool (see below). |
+| `RELAY_PARALLEL` / `RELAY_POOL_PARALLEL` | 1 / empty | Tasks at once, in total and per pool (`code=2 docs=1`). 1 = serial (see below). |
 | `SANDBOX` | 1 | 0 runs the agent on the host. Not recommended. |
 | `SANDBOX_MOUNTS` / `SANDBOX_PASS_ENV` | empty | Agent login data and the env var **names** the agent may see. |
 | `RELAY_AUTO_PR` / `RELAY_PR_BASE` | 0 / main | Push and open a draft PR when the run ends. |
@@ -179,6 +181,42 @@ clone, with your user's permissions (`AGY_SANDBOX=0`): the same trust as `SANDBO
 `verify_cmd` still runs in the sandbox. If you build an image with agy and mount its
 login, set `AGY_SANDBOX=1`. `doctor.sh` checks the agy lines, the template and the binary.
 
+## Parallel mode (optional)
+
+By default freeshift runs one task at a time. To run independent tasks at the
+same time, in `relay.env`:
+
+```bash
+RELAY_PARALLEL=3                    # at most 3 tasks at once
+RELAY_POOL_PARALLEL="code=2 docs=1" # and at most this many per pool
+```
+
+- **Only ready tasks start.** A task starts once everything in its `depends_on` is
+  done *and merged*, so it always sees the code it depends on.
+- **One clone per task.** Each task runs in its own throwaway local clone under
+  `state/workers/`, with its own container, the same attempts, model fallback and
+  `verify_cmd` as in serial mode. Your relay clone is only touched by the merge.
+- **One merge at a time.** The watchdog merges each verified commit into `relay/*`
+  in the order they finish. If nothing landed meanwhile it is a fast-forward;
+  otherwise it is cherry-picked and `verify_cmd` runs again on top of what landed,
+  so two changes that only pass alone don't both reach the branch.
+- **Conflicts re-run the task.** A merge conflict, or a `verify_cmd` that fails after
+  the merge, sends the task back to pending, to run again on the new commits.
+  After `RELAY_MERGE_RETRIES` re-runs (1 by default) it is blocked.
+- **Quota is shared.** The models of a pool share one quota, so keep each pool's
+  cap at or below its number of models (`doctor.sh` warns otherwise). A model
+  that one worker finds out of quota is skipped by the others for
+  `RELAY_QUOTA_BACKOFF` seconds; a pool whose models are all resting starts no
+  new task until one is back.
+- **Stopping.** The time and task budgets stop new tasks and let running ones
+  finish. Ctrl+C stops every worker and its container; their tasks go back to
+  pending. Out of quota and the circuit breaker stop the run as in serial mode
+  (exit 75 and 2) once the running tasks are done.
+
+Commits land in the order tasks finish, not in queue order. Tasks that edit the
+same lines will conflict and run again, so parallel mode pays off for tasks that
+touch different files. Each worker has its own circuit breaker.
+
 ## Alerts (optional)
 
 ```bash
@@ -201,6 +239,7 @@ passed into the container (`doctor.sh` fails if you try).
 | Bad change slips in | Kept only if `verify_cmd` passes; one commit per task, easy to revert. |
 | A broken setup burns the queue | Circuit breaker stops the run and blames no task. |
 | Quota runs out at 3 a.m. | Next model, then a wait; in the end the task stays pending, never blocked. |
+| Parallel tasks break each other | Merged one at a time; `verify_cmd` runs again after a cherry-pick; a conflict re-runs the task. |
 
 Docker is isolation, not a security boundary against a determined attacker.
 Run it on a VPS that holds nothing you can't lose, with a model you trust with your code.
@@ -209,7 +248,8 @@ Run it on a VPS that holds nothing you can't lose, with a model you trust with y
 
 - No cap on how many files one task may change, and no token or cost budget:
   the only budgets are time (`RELAY_MAX_HOURS`, the timeouts) and task count.
-- One queue, one clone, one task at a time. No parallel agents.
+- One queue and one relay clone. Several tasks at once only with `RELAY_PARALLEL`
+  (off by default), and they share each pool's quota.
 - Your `verify_cmd` is the only judge. A weak test lets a weak change in.
 
 ## Troubleshooting
@@ -236,6 +276,7 @@ bash tests/test_runner.sh                 # placeholder substitution
 python3 -m unittest discover -s tests     # queue logic
 bash tests/e2e.sh                         # full run with a fake agent, no Docker
 bash tests/e2e-docker.sh                  # the same in Docker mode (build the worker image first)
+bash tests/e2e-parallel.sh                # parallel mode with a fake agent, no Docker
 ```
 
 ## License
