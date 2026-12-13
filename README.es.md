@@ -290,6 +290,7 @@ contenedor (`doctor.sh` falla si lo intentas).
 | El agente rompe tu copia de trabajo | Trabaja en un clon aparte creado por `bootstrap.sh`; se niega a correr en otro lado. |
 | El agente sube o fuerza cambios | El relevo solo sube `relay/*`, nunca con `--force` ni a la rama base. |
 | El agente marca su propio trabajo como hecho | Cola congelada al empezar; estado oculto al contenedor; cambios a la carpeta del relevo descartados. |
+| El agente ejecuta código en el servidor vía `.git` | Cada git del relevo corre con hooks, fsmonitor y firmas apagados, y los hooks y filtros plantados se limpian (`sanitize_git`) antes de tocar git. |
 | El agente lee tus secretos | Docker sin capacidades extra y sin el entorno del servidor, salvo los nombres que listes. `verify_cmd` corre en el mismo sandbox. |
 | Un agente atorado sigue corriendo | Los contenedores corren con `--init`, se eliminan con timeout acotado tras cada intento y se barren al inicio, al salir y entre tareas. |
 | Se cuela un cambio malo | Solo se guarda si pasa `verify_cmd`; un commit por tarea, fácil de revertir. Si falla `verify_cmd`, guarda resumen de causa raíz en `state/<tarea>.err`. |

@@ -9,6 +9,9 @@ ROOT="$(repo_root)"
 BRANCH="$(git -C "$ROOT" rev-parse --abbrev-ref HEAD)"
 BASE="${RELAY_PR_BASE:-main}"
 
+# The relay branch holds agent-written commits; push through a cleaned-up .git.
+sanitize_git "$ROOT"
+
 [[ "$BRANCH" == "$RELAY_BRANCH_PREFIX"* ]] || die "refusing to push '$BRANCH'"
 [[ "$BRANCH" != "$BASE" ]] || die "refusing to push the base branch"
 
