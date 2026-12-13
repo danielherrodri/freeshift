@@ -1,6 +1,39 @@
 Changes on `main` since v0.1.0, not in a release yet. Rename this file to the
 version when you tag it.
 
+## 24/7 resilience guards
+
+- **Worker Docker image auto-rebuild (`exit 125` / `exit 76`):** `ensure_worker_image`
+  in `relay/lib.sh` (serialized with `flock` in `state/docker-build.lock`, logs in
+  `state/logs/docker-build.log`) checks and builds `Dockerfile.worker` on startup and
+  recovers mid-shift from Docker `exit 125` (`Unable to find image` / `No such image`)
+  without spending an attempt or tripping the circuit breaker. Build failures exit
+  cleanly with code `76`, leaving tasks `pending`. Optional `SANDBOX_DOCKERFILE`.
+- **Clean `queue.py unblock <ID...|--all>` & `reset`:** `unblock` accepts multiple
+  IDs, validates unknown IDs, clears `attempts`, `model_failures` (recorded via
+  `mark --fail-model`), legacy failure keys, `last_model`, and `state/<ID>*.err`
+  files while preserving `state/partial/`. `queue.py reset` also clears model
+  cooldowns (`state/cooldown.json`).
+- **Root-cause verify summaries (`state/<TID>.err`) & prompt feedback:** failing
+  `verify_cmd` writes `state/<TID>.err` (full output once if `<= 90` lines; otherwise
+  up to 50 error-header context lines before the tail plus the last 40 lines). With
+  `RELAY_ERR_FEEDBACK=1` (default), up to `RELAY_ERR_FEEDBACK_LINES` (40) lines are
+  appended to the next model's prompt without touching repo files.
+- **Continuous quota wait (`RELAY_WAIT_QUOTA=1`):** waits with capped exponential
+  backoff (`RELAY_QUOTA_BACKOFF` up to `RELAY_QUOTA_MAX_BACKOFF`, default 1800 s) in
+  serial and parallel modes while respecting `RELAY_MAX_HOURS`. Default `0` keeps
+  existing `exit 75` behavior.
+- **Per-model fast-fail quarantine:** models exiting non-zero in `< RELAY_MIN_RUNTIME`
+  for `RELAY_MODEL_FAST_FAILS` (2) consecutive runs enter cooldown for
+  `RELAY_MODEL_COOLDOWN` (1800 s) in shared `state/cooldown.json`. Global circuit
+  breaker (`exit 2`) triggers only when every model in the pool is quarantined.
+- **Disk space guard (`exit 77`), anti-hang Docker, and `systemd` unit:** checks free
+  space in `state/` against `RELAY_MIN_DISK_MB` (1024 MB; `0` disables) in `doctor.sh`
+  and `watchdog.sh`; closes stdin and FD 9 (`</dev/null 9>&-`) on `timeout` calls,
+  bounds `sandbox_kill`/`sandbox_cleanup` with `timeout`, sweeps clone containers
+  between tasks, and adds `examples/freeshift.service` (`RestartPreventExitStatus=0 2 76 77`)
+  plus `.gitattributes` enforcing LF line endings.
+
 ## Parallel mode, optional
 
 - `RELAY_PARALLEL=N` (default 1, serial as before) runs up to N tasks whose

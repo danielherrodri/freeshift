@@ -22,13 +22,21 @@ y otras. freeshift es a propósito más chico y más estricto:
 - **Bash y un solo archivo de Python.** Sin servidor, sin base de datos, sin cuenta. Se lee en 15 minutos.
 - **Grupos de modelos con relevo.** Si un modelo no termina una tarea, pasa al siguiente.
   Pensado para los modelos gratuitos de OpenCode, pero sirve con cualquier CLI (Claude Code, Codex, Aider).
-- **Tus pruebas deciden.** Un cambio solo se guarda si pasa `verify_cmd`. Si no, se tira.
-  Las pruebas también corren dentro del sandbox, porque el agente pudo haberlas escrito.
+- **Tus pruebas deciden.** Un cambio solo se guarda si pasa `verify_cmd`. Si no, se tira,
+  se guarda un resumen de causa raíz en `state/<tarea>.err` y el siguiente modelo lo recibe
+  para no repetir el error (`RELAY_ERR_FEEDBACK=1`). Las pruebas también corren en el sandbox,
+  porque el agente pudo haberlas escrito.
 - **Quedarse sin cuota no es un fallo.** Un 429 o "quota exceeded" pasa la tarea al siguiente
   modelo sin gastar un intento. Si todo el grupo está sin cuota, el relevo espera y vuelve a
-  intentar; si la cuota no regresa, la tarea queda pendiente para la siguiente corrida.
-- **Cortacircuitos.** Si los modelos empiezan a morir en un segundo (configuración rota,
-  sesión vencida), la corrida se detiene en vez de marcar toda tu cola como fallida.
+  intentar — deteniéndose con `exit 75` tras `RELAY_QUOTA_MAX_WAITS`, o esperando de forma
+  continua con backoff exponencial acotado con `RELAY_WAIT_QUOTA=1`.
+- **Cuarentena por modelo + cortacircuitos.** Un modelo que muere en menos de `RELAY_MIN_RUNTIME`
+  segundos entra en cuarentena (`state/cooldown.json`) mientras los modelos sanos siguen trabajando.
+  El cortacircuitos global (`exit 2`) solo se dispara si todos los modelos del grupo quedan en
+  cuarentena, sin culpar a ninguna tarea.
+- **Guardas 24/7 para VPS.** Reconstruye automáticamente la imagen Docker del worker al arrancar
+  o ante `exit 125` bajo un `flock` compartido, frena limpio si falta disco (`exit 77`) e incluye
+  plantilla `systemd` lista para producción.
 - **El agente no se califica solo.** La cola se congela al empezar, el archivo de estado
   no es visible dentro del contenedor y cualquier cambio a la carpeta del relevo se descarta.
 - **Tú fusionas. Siempre.** Trabaja en un clon aparte, solo en ramas `relay/*`,
@@ -109,6 +117,7 @@ python3 ops/relay/queue.py summary         # conteos y tareas bloqueadas
 python3 ops/relay/queue.py ready           # tareas que podrían arrancar ya, con su grupo
 python3 ops/relay/queue.py prompt T01      # ve exactamente lo que recibe el agente
 python3 ops/relay/queue.py unblock T07 [T08...] # o: unblock --all (limpia contadores de fallos y state/*.err; conserva state/partial/)
+python3 ops/relay/queue.py reset                # respalda status.json y limpia cuarentenas de modelos (state/cooldown.json)
 tail -f ops/relay/state/watchdog.log            # sigue la corrida
 ls ops/relay/state/logs/                        # un registro por intento (resumen de fallos de verify en state/<tarea>.err)
 bash ops/relay/publish.sh                  # sube relay/* y abre un PR en borrador
@@ -131,7 +140,7 @@ Todo va en `relay.env` (ignorado por git, sin secretos). Lo importante:
 | `RELAY_QUOTA_RE` | 429, rate limit, quota... | Expresión regular extendida (sin distinguir mayúsculas) que se busca en las últimas `RELAY_QUOTA_TAIL` (40) líneas de un intento fallido. |
 | `USE_AGY` / `AGY_SANDBOX` | 0 / 0 | 1 = `agy` de Antigravity va primero en cada grupo (ver abajo). |
 | `RELAY_PARALLEL` / `RELAY_POOL_PARALLEL` | 1 / vacío | Tareas a la vez, en total y por grupo (`code=2 docs=1`). 1 = en serie (ver abajo). |
-| `SANDBOX` | 1 | 0 corre el agente directo en el servidor. No recomendado. |
+| `SANDBOX` / `SANDBOX_DOCKERFILE` | 1 / auto | `0` corre directo en el servidor (no recomendado). Detecta `<relay>/Dockerfile.worker` o `docker/Dockerfile.worker` para auto-build y recuperación ante `exit 125`. |
 | `SANDBOX_MOUNTS` / `SANDBOX_PASS_ENV` | vacío | La sesión del agente y los **nombres** de variables de entorno que puede ver. |
 | `RELAY_AUTO_PR` / `RELAY_PR_BASE` | 0 / main | Sube la rama y abre un PR en borrador al terminar. |
 
@@ -153,11 +162,14 @@ falla y su registro termina con un mensaje de cuota (`429`, `rate limit`, `quota
 1. No lo cuenta como fallo: no gasta un intento y no toca el cortacircuitos.
 2. Guarda lo que el agente había escrito como parche en `state/partial/`, regresa el clon
    al último commit limpio y le da la tarea al siguiente modelo del grupo.
-3. Si todos los modelos del grupo están sin cuota, espera `RELAY_QUOTA_BACKOFF` segundos y
+3. Si todos los modelos sanos del grupo están sin cuota, espera `RELAY_QUOTA_BACKOFF` segundos y
    vuelve a intentar la misma tarea desde ese commit limpio.
-4. Después de `RELAY_QUOTA_MAX_WAITS` esperas (o si la siguiente espera rebasaría
-   `RELAY_MAX_HOURS`), deja la tarea `pending`, no `blocked`, y detiene la corrida con
-   código de salida 75. Arranca el watchdog más tarde y la retoma.
+4. Con `RELAY_WAIT_QUOTA=0` (por omisión): después de `RELAY_QUOTA_MAX_WAITS` esperas (o si la
+   siguiente espera rebasaría `RELAY_MAX_HOURS`), deja la tarea `pending`, no `blocked`, y detiene
+   la corrida con código de salida `75`.
+5. Con `RELAY_WAIT_QUOTA=1`: sigue esperando con backoff exponencial acotado (duplicando desde
+   `RELAY_QUOTA_BACKOFF` hasta `RELAY_QUOTA_MAX_BACKOFF` segundos, tanto en serie como en paralelo),
+   recortando el `sleep` a `RELAY_MAX_HOURS` y terminando limpio con código `0` si se agota el presupuesto horario.
 
 Un timeout no es un error de cuota: ese modelo sí trabajó, así que el intento cuenta.
 Algunas CLI imprimen el error de cuota y salen con 0 sin cambios; eso también cuenta como sin cuota.
@@ -214,12 +226,37 @@ RELAY_POOL_PARALLEL="code=2 docs=1" # y como máximo estas por grupo
   tareas nuevas hasta que vuelva uno.
 - **Detenerlo.** Los límites de tiempo y de tareas dejan de arrancar tareas y esperan
   a las que corren. Ctrl+C detiene cada worker y su contenedor; sus tareas vuelven a
-  pendiente. Sin cuota y el cortacircuitos detienen la corrida como en serie
-  (salida 75 y 2) cuando terminan las tareas en curso.
+  pendiente. Sin cuota (`75`), cortacircuitos (`2`), fallo de build de imagen (`76`) y
+  poco espacio en disco (`77`) detienen la corrida limpiamente al terminar las tareas en curso.
 
 Los commits entran en el orden en que terminan las tareas, no en el de la cola. Las
 tareas que editan las mismas líneas chocan y se repiten, así que el modo en paralelo
-rinde con tareas que tocan archivos distintos. Cada worker tiene su propio cortacircuitos.
+rinde con tareas que tocan archivos distintos. Las cuarentenas de modelos (`state/cooldown.json`)
+y los builds de imagen (`state/docker-build.lock`) se comparten entre todos los workers con `flock`.
+
+## Operación 24/7 (`systemd`) y códigos de salida
+
+Para correr freeshift sin supervisión 24/7 en un VPS, instala [examples/freeshift.service](examples/freeshift.service):
+
+```bash
+sudo cp examples/freeshift.service /etc/systemd/system/freeshift-miapp.service
+# Edita User, WorkingDirectory (tu clon del relay) y opcionalmente EnvironmentFile
+sudo systemctl daemon-reload
+sudo systemctl enable --now freeshift-miapp.service
+journalctl -u freeshift-miapp.service -f
+```
+
+La unidad configura `RELAY_WAIT_QUOTA=1`, `Restart=on-failure`, `RestartSec=30`,
+`KillMode=control-group` y `RestartPreventExitStatus=0 2 76 77` para reiniciar tras
+caídas o reinicios del servidor sin ciclar en paradas terminales:
+
+| Código | Significado | Estado de la tarea |
+|---|---|---|
+| `0` | Cola terminada o presupuesto de tiempo/tareas alcanzado | limpia / `pending` |
+| `2` | Cortacircuitos global (todos los modelos del grupo en cuarentena) | `pending` |
+| `75` | Sin cuota (`RELAY_WAIT_QUOTA=0`) | `pending` |
+| `76` | Imagen Docker del worker ausente y falló `docker build` | `pending` |
+| `77` | Espacio libre en `state/` por debajo de `RELAY_MIN_DISK_MB` | `pending` |
 
 ## Alertas por Telegram (opcional)
 
@@ -239,10 +276,12 @@ contenedor (`doctor.sh` falla si lo intentas).
 | El agente sube o fuerza cambios | El relevo solo sube `relay/*`, nunca con `--force` ni a la rama base. |
 | El agente marca su propio trabajo como hecho | Cola congelada al empezar; estado oculto al contenedor; cambios a la carpeta del relevo descartados. |
 | El agente lee tus secretos | Docker sin capacidades extra y sin el entorno del servidor, salvo los nombres que listes. `verify_cmd` corre en el mismo sandbox. |
-| Un agente atorado sigue corriendo | Cada contenedor tiene nombre y se borra al terminar su intento; los que deje una caída se borran al arrancar. |
-| Se cuela un cambio malo | Solo se guarda si pasa `verify_cmd`; un commit por tarea, fácil de revertir. |
-| Una configuración rota quema la cola | El cortacircuitos detiene la corrida y no culpa a ninguna tarea. |
-| Se acaba la cuota a las 3 a. m. | Siguiente modelo, luego una espera; al final la tarea queda pendiente, nunca bloqueada. |
+| Un agente atorado sigue corriendo | Los contenedores corren con `--init`, se eliminan con timeout acotado tras cada intento y se barren al inicio, al salir y entre tareas. |
+| Se cuela un cambio malo | Solo se guarda si pasa `verify_cmd`; un commit por tarea, fácil de revertir. Si falla `verify_cmd`, guarda resumen de causa raíz en `state/<tarea>.err`. |
+| Un modelo roto o mala config quema la cola | Los modelos con fallos rápidos entran en cuarentena (`state/cooldown.json`) mientras los sanos continúan; el cortacircuitos (`exit 2`) solo para si todo el grupo queda en cuarentena. |
+| Se borra la imagen Docker a mitad de turno | Se reconstruye sola desde `Dockerfile.worker` bajo `flock` al arrancar o ante `exit 125`; si el build falla sale con `76` y deja la tarea `pending`. |
+| Se acaba la cuota a las 3 a. m. | Siguiente modelo, luego espera (o espera exponencial continua con `RELAY_WAIT_QUOTA=1`); la tarea queda `pending`, nunca `blocked`. |
+| Se llena el disco del VPS | `RELAY_MIN_DISK_MB` frena limpiamente con `exit 77` antes de lanzar tareas y las deja en `pending`. |
 | Tareas en paralelo se rompen entre sí | Se unen de una en una; `verify_cmd` vuelve a correr tras un cherry-pick; un conflicto repite la tarea. |
 
 Docker aísla, pero no es una barrera de seguridad contra un atacante decidido.
@@ -267,9 +306,7 @@ dos comportamientos de bash que freeshift evita y que `doctor.sh` revisa.
 
 **La imagen Docker del worker faltaba o fue borrada con `prune` (`exit 125`).** `watchdog.sh` verifica `SANDBOX_IMAGE` al arrancar y ante un `exit 125` a mitad de turno, reconstruyéndola automáticamente desde `Dockerfile.worker` con un `flock` compartido (`state/docker-build.lock`) sin gastar intento ni disparar el cortacircuitos. Si `docker build` falla, la corrida se detiene limpiamente con código 76 y deja la tarea `pending` (revisa `state/logs/docker-build.log`).
 
-**La corrida se detuvo por "circuit breaker".** Algo fuera de las tareas está roto:
-la sesión del agente venció, a la imagen le falta la CLI o cambió la lista de modelos.
-Corre `doctor.sh` y vuelve a arrancar. Ninguna tarea quedó marcada como fallida.
+**La corrida se detuvo por "circuit breaker" (`exit 2`).** Todos los modelos candidatos del grupo de la tarea tuvieron fallos rápidos consecutivos (`< RELAY_MIN_RUNTIME`) y entraron en cuarentena (`state/cooldown.json`): venció la sesión, falta la CLI en la imagen o cambió la lista de modelos. Corre `doctor.sh`, corrige la causa (o corre `queue.py reset` para limpiar cuarentenas) y vuelve a arrancar. Ninguna tarea quedó marcada como fallida.
 
 **La corrida se detuvo por "out of quota" (`exit 75`).** Todos los modelos de un grupo siguieron respondiendo con error de cuota (con `RELAY_WAIT_QUOTA=0`). La tarea sigue `pending`; arranca el watchdog cuando regrese la cuota, agrega modelos a ese grupo o activa `RELAY_WAIT_QUOTA=1` para seguir esperando con backoff exponencial con techo. Lo que el agente había escrito está en `state/partial/`.
 
@@ -280,8 +317,9 @@ Corre `doctor.sh` y vuelve a arrancar. Ninguna tarea quedó marcada como fallida
 ## Pruebas
 
 ```bash
-bash tests/test_runner.sh                 # sustitución de los marcadores
-python3 -m unittest discover -s tests     # lógica de la cola
+bash tests/test_runner.sh                 # marcadores, cuota, imagen Docker, .err y disco
+bash tests/test_install.sh                # instalador y --update
+python3 -m unittest discover -s tests     # lógica de la cola, unblock y reset
 bash tests/e2e.sh                         # corrida completa con un agente falso, sin Docker
 bash tests/e2e-docker.sh                  # lo mismo en modo Docker (construye antes la imagen)
 bash tests/e2e-parallel.sh                # modo en paralelo con un agente falso, sin Docker
