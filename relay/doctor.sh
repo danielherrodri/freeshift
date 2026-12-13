@@ -107,6 +107,23 @@ fi
 
 if [[ -f "$MARKER_FILE" ]]; then ok "this is a relay clone"; else warn "not a relay clone yet (bootstrap.sh makes one)"; fi
 
+if ! [[ "$RELAY_MIN_DISK_MB" =~ ^[0-9]+$ ]]; then
+  bad "RELAY_MIN_DISK_MB must be a non-negative integer (got '$RELAY_MIN_DISK_MB')"
+elif ((RELAY_MIN_DISK_MB == 0)); then
+  warn "disk space guard off (RELAY_MIN_DISK_MB=0)"
+else
+  avail_mb="$(available_disk_mb "$STATE_DIR")"
+  if [[ "$avail_mb" =~ ^[0-9]+$ ]]; then
+    if ((avail_mb < RELAY_MIN_DISK_MB)); then
+      bad "low disk space in $STATE_DIR: ${avail_mb}MB free < ${RELAY_MIN_DISK_MB}MB (RELAY_MIN_DISK_MB)"
+    else
+      ok "disk space: ${avail_mb}MB free (>= ${RELAY_MIN_DISK_MB}MB)"
+    fi
+  else
+    warn "could not read free disk space for $STATE_DIR"
+  fi
+fi
+
 if [[ -n "${RELAY_TELEGRAM_TOKEN:-}" && -n "${RELAY_TELEGRAM_CHAT:-}" ]]; then ok "telegram alerts on"; else warn "telegram alerts off (optional)"; fi
 for name in $SANDBOX_PASS_ENV; do
   case "$name" in *TELEGRAM*) bad "$name must not be passed into the sandbox" ;; esac

@@ -266,4 +266,54 @@ summary="$(python3 "$R9/ops/relay/queue.py" summary | head -1)"
 [[ "$summary" == "pending=4 running=0 done=0 blocked=0 skipped=0" ]] || { cat "$WORK/run9.log"; fail "build failure blamed tasks: $summary"; }
 pass "failed docker build aborts cleanly (exit 76) and leaves task pending"
 
+# --- 9. Continuous quota wait (RELAY_WAIT_QUOTA=1) recovers past MAX_WAITS ---
+P10="$WORK/proj10"
+make_project "$P10" 'code fake/quota-twice\ndocs fake/good\n' \
+  $'RELAY_WAIT_QUOTA=1\nRELAY_QUOTA_BACKOFF=1\nRELAY_QUOTA_MAX_BACKOFF=2\nRELAY_QUOTA_MAX_WAITS=1'
+(cd "$P10" && bash ops/relay/bootstrap.sh --dest "$WORK/proj10-relay" >/dev/null)
+R10="$WORK/proj10-relay"
+(cd "$R10" && bash ops/relay/watchdog.sh) 2>"$WORK/run10.log" || { cat "$WORK/run10.log"; fail "watchdog run 10"; }
+summary="$(python3 "$R10/ops/relay/queue.py" summary | head -1)"
+[[ "$summary" == "pending=1 running=0 done=3 blocked=0 skipped=0" ]] || { cat "$WORK/run10.log"; fail "continuous quota summary: $summary"; }
+grep -q "continuous wait #1" "$WORK/run10.log" || fail "missing continuous wait #1"
+grep -q "continuous wait #2" "$WORK/run10.log" || fail "missing continuous wait #2"
+pass "RELAY_WAIT_QUOTA=1 waits exponentially past MAX_WAITS and finishes"
+
+# --- 10. Per-model quarantine skips broken model while healthy model succeeds
+P11="$WORK/proj11"
+make_project "$P11" 'code fake/broken\ncode fake/good\ndocs fake/good\n' \
+  $'RELAY_MIN_RUNTIME=1\nRELAY_MODEL_FAST_FAILS=2\nRELAY_MODEL_COOLDOWN=600'
+(cd "$P11" && bash ops/relay/bootstrap.sh --dest "$WORK/proj11-relay" >/dev/null)
+R11="$WORK/proj11-relay"
+(cd "$R11" && bash ops/relay/watchdog.sh) 2>"$WORK/run11.log" || { cat "$WORK/run11.log"; fail "watchdog run 11"; }
+summary="$(python3 "$R11/ops/relay/queue.py" summary | head -1)"
+[[ "$summary" == "pending=1 running=0 done=3 blocked=0 skipped=0" ]] || { cat "$WORK/run11.log"; fail "quarantine summary: $summary"; }
+grep -q "fake/broken quarantined" "$WORK/run11.log" || { cat "$WORK/run11.log"; fail "fake/broken was not quarantined"; }
+[[ -f "$R11/ops/relay/state/cooldown.json" ]] || fail "cooldown.json not persisted"
+if grep -q "circuit breaker" "$WORK/run11.log"; then fail "circuit breaker tripped despite healthy model"; fi
+pass "fast-failing model is quarantined while healthy model completes the queue"
+
+# --- 11. Verify error feedback injected into second model's prompt -----------
+P12="$WORK/proj12"
+make_project "$P12" 'code fake/wrong\ncode fake/check-feedback\ndocs fake/good\n' \
+  $'RELAY_ERR_FEEDBACK=1\nRELAY_ERR_FEEDBACK_LINES=40'
+(cd "$P12" && bash ops/relay/bootstrap.sh --dest "$WORK/proj12-relay" >/dev/null)
+R12="$WORK/proj12-relay"
+(cd "$R12" && bash ops/relay/watchdog.sh) 2>"$WORK/run12.log" || { cat "$WORK/run12.log"; fail "watchdog run 12"; }
+summary="$(python3 "$R12/ops/relay/queue.py" summary | head -1)"
+[[ "$summary" == "pending=1 running=0 done=3 blocked=0 skipped=0" ]] || { cat "$WORK/run12.log"; fail "feedback summary: $summary"; }
+grep -q "T01: done with fake/check-feedback" "$WORK/run12.log" || { cat "$WORK/run12.log"; fail "check-feedback model did not finish T01"; }
+pass "state/<tid>.err feedback is injected into the next model's prompt"
+
+# --- 12. Disk space guard aborts cleanly with exit 77 and leaves tasks pending
+P13="$WORK/proj13"
+make_project "$P13" 'code fake/good\ndocs fake/good\n' 'RELAY_MIN_DISK_MB=999999999'
+(cd "$P13" && bash ops/relay/bootstrap.sh --dest "$WORK/proj13-relay" >/dev/null)
+R13="$WORK/proj13-relay"
+rc=0; (cd "$R13" && bash ops/relay/watchdog.sh) 2>"$WORK/run13.log" || rc=$?
+[[ $rc -eq 77 ]] || { cat "$WORK/run13.log"; fail "expected exit 77 on low disk space, got $rc"; }
+summary="$(python3 "$R13/ops/relay/queue.py" summary | head -1)"
+[[ "$summary" == "pending=4 running=0 done=0 blocked=0 skipped=0" ]] || { cat "$WORK/run13.log"; fail "disk guard blamed tasks: $summary"; }
+pass "disk space guard aborts cleanly (exit 77) and leaves tasks pending"
+
 echo "all e2e checks passed"

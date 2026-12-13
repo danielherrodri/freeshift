@@ -17,7 +17,7 @@ Commands:
   unblock ID...|--all       move blocked tasks back to pending, clear failure counters & .err files
                             (partial quota patches in state/partial/ are preserved)
   recover                   move tasks left "running" by a crash back to pending
-  reset                     forget all status (asks no questions; keep a copy)
+  reset                     forget all status and model cooldowns (keeps a backup of status.json)
 """
 from __future__ import annotations
 
@@ -312,6 +312,17 @@ def cmd_reset(_args) -> int:
         backup = STATUS.with_name(f"status.{dt.datetime.now():%Y%m%d-%H%M%S}.json")
         STATUS.replace(backup)
         print("old status saved as", backup.name)
+    cooldown = STATE / "cooldown.json"
+    if cooldown.exists():
+        STATE.mkdir(parents=True, exist_ok=True)
+        with open(STATE / ".cooldown.lock", "w", encoding="utf-8") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            try:
+                if cooldown.is_file():
+                    cooldown.unlink()
+                    print("model cooldown cleared")
+            finally:
+                fcntl.flock(lock, fcntl.LOCK_UN)
     return 0
 
 

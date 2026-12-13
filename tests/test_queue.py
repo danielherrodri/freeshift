@@ -154,6 +154,20 @@ class QueueTest(unittest.TestCase):
         self.assertIn("# spec one", out)
         self.assertIn("make test", out)
 
+    def test_reset_clears_status_and_cooldown(self):
+        self.write({"defaults": {"verify_cmd": "true"}, "tasks": [
+            {"id": "T01", "title": "a", "prompt": "x"}]})
+        self.run_q("mark", "T01", "blocked", "--note", "nope")
+        state_dir = self.dir / "state"
+        cooldown = state_dir / "cooldown.json"
+        cooldown.write_text('{"m/bad": {"fast_fails": 0, "until": 9999999999}}\n', encoding="utf-8")
+        r = self.run_q("reset")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("model cooldown cleared", r.stdout)
+        self.assertFalse(cooldown.exists())
+        self.assertFalse((state_dir / "status.json").exists())
+        self.assertTrue(any(p.name.startswith("status.") and p.suffix == ".json" for p in state_dir.iterdir()))
+
 
 if __name__ == "__main__":
     unittest.main()

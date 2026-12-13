@@ -33,10 +33,15 @@ RELAY_TASK_TIMEOUT="${RELAY_TASK_TIMEOUT:-1800}"      # seconds per model attemp
 VERIFY_TIMEOUT="${VERIFY_TIMEOUT:-900}"                # seconds for verify_cmd
 RELAY_MAX_ATTEMPTS="${RELAY_MAX_ATTEMPTS:-3}"          # models tried per task
 RELAY_MIN_RUNTIME="${RELAY_MIN_RUNTIME:-5}"            # faster non-zero exits = infra failure
-RELAY_MAX_INFRA_FAILS="${RELAY_MAX_INFRA_FAILS:-3}"    # circuit breaker
+RELAY_MAX_INFRA_FAILS="${RELAY_MAX_INFRA_FAILS:-3}"    # legacy knob (see RELAY_MODEL_FAST_FAILS)
+RELAY_MODEL_FAST_FAILS="${RELAY_MODEL_FAST_FAILS:-2}"  # consecutive fast failures before model cooldown
+RELAY_MODEL_COOLDOWN="${RELAY_MODEL_COOLDOWN:-1800}"   # seconds a fast-failing model stays quarantined
 RELAY_MAX_HOURS="${RELAY_MAX_HOURS:-10}"               # wall-clock budget for one run
 RELAY_MAX_TASKS="${RELAY_MAX_TASKS:-0}"                # 0 = no limit
 RELAY_SLEEP="${RELAY_SLEEP:-5}"                        # pause between tasks
+RELAY_MIN_DISK_MB="${RELAY_MIN_DISK_MB:-1024}"         # min free MB in STATE_DIR (0 = disabled)
+RELAY_ERR_FEEDBACK="${RELAY_ERR_FEEDBACK:-1}"          # 1 = append previous verify .err to next model's prompt
+RELAY_ERR_FEEDBACK_LINES="${RELAY_ERR_FEEDBACK_LINES:-40}"  # max lines of .err included in prompt feedback
 SANDBOX="${SANDBOX:-1}"                                # 1 = run the agent in Docker
 SANDBOX_IMAGE="${SANDBOX_IMAGE:-freeshift-worker:latest}"
 SANDBOX_DOCKERFILE="${SANDBOX_DOCKERFILE:-}"           # auto: <relay>/Dockerfile.worker or docker/Dockerfile.worker
@@ -58,6 +63,8 @@ _default_missing_image_re='unable to find image|no such image'
 RELAY_QUOTA_TAIL="${RELAY_QUOTA_TAIL:-40}"             # log lines searched for RELAY_QUOTA_RE
 RELAY_QUOTA_BACKOFF="${RELAY_QUOTA_BACKOFF:-900}"      # seconds to wait when the whole pool is out
 RELAY_QUOTA_MAX_WAITS="${RELAY_QUOTA_MAX_WAITS:-4}"    # waits per task before it is left pending
+RELAY_WAIT_QUOTA="${RELAY_WAIT_QUOTA:-0}"              # 1 = keep waiting with capped exponential backoff
+RELAY_QUOTA_MAX_BACKOFF="${RELAY_QUOTA_MAX_BACKOFF:-1800}"  # max backoff seconds when RELAY_WAIT_QUOTA=1
 
 # Antigravity CLI (agy), optional. USE_AGY=1 puts the models of the "agy" lines
 # of models.conf, as agy:MODEL, ahead of every pool. agy runs with its own
@@ -186,8 +193,9 @@ _quota_file() { printf '%s/quota/%s\n' "$STATE_DIR" "${1//[^A-Za-z0-9._-]/_}"; }
 
 quota_mark() {
   is_parallel || return 0
+  local ttl="${2:-$RELAY_QUOTA_BACKOFF}"
   mkdir -p "$STATE_DIR/quota"
-  printf '%s\n' "$(($(date +%s) + RELAY_QUOTA_BACKOFF))" >"$(_quota_file "$1")"
+  printf '%s\n' "$(($(date +%s) + ttl))" >"$(_quota_file "$1")"
 }
 
 quota_is_out() {
@@ -199,14 +207,161 @@ quota_is_out() {
   [[ "$until" =~ ^[0-9]+$ ]] && ((until > $(date +%s)))
 }
 
-# pool_has_quota POOL -> 0 when at least one of its models is not marked out.
+# pool_has_quota POOL -> 0 when at least one healthy model is not marked out of quota.
 pool_has_quota() {
   local m
   while read -r m; do
     [[ -n "$m" ]] || continue
+    model_is_quarantined "$m" && continue
     quota_is_out "$m" || return 0
   done < <(models_for "$1")
   return 1
+}
+
+# --- Per-model fast-fail quarantine (shared across parallel workers) --------
+# Persisted under $STATE_DIR/cooldown.json with fcntl.flock on .cooldown.lock.
+# Cleared automatically on timestamp expiry, on model success/normal runtime,
+# or via `queue.py reset`.
+
+model_is_quarantined() {
+  local f="$STATE_DIR/cooldown.json"
+  [[ -f "$f" ]] || return 1
+  CD_FILE="$f" CD_MODEL="$1" python3 -I -c '
+import json, os, sys, time
+try:
+    data = json.loads(open(os.environ["CD_FILE"], encoding="utf-8").read())
+except Exception:
+    sys.exit(1)
+entry = data.get(os.environ["CD_MODEL"], {})
+sys.exit(0 if entry.get("until", 0) > time.time() else 1)
+'
+}
+
+# model_record_fast_fail MODEL -> prints "quarantined LIMIT UNTIL" or "streak COUNT LIMIT"
+model_record_fast_fail() {
+  mkdir -p "$STATE_DIR"
+  CD_STATE="$STATE_DIR" CD_MODEL="$1" \
+  CD_LIMIT="$RELAY_MODEL_FAST_FAILS" CD_COOLDOWN="$RELAY_MODEL_COOLDOWN" \
+    python3 -I -c '
+import fcntl, json, os, time
+from pathlib import Path
+
+state = Path(os.environ["CD_STATE"])
+model = os.environ["CD_MODEL"]
+limit = max(1, int(os.environ["CD_LIMIT"]))
+cooldown = max(1, int(os.environ["CD_COOLDOWN"]))
+cfile = state / "cooldown.json"
+lfile = state / ".cooldown.lock"
+
+with open(lfile, "w", encoding="utf-8") as lock:
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    try:
+        data = json.loads(cfile.read_text(encoding="utf-8")) if cfile.is_file() else {}
+    except Exception:
+        data = {}
+    now = int(time.time())
+    # Prune expired quarantine entries that have no active streak.
+    data = {
+        k: v for k, v in data.items()
+        if v.get("until", 0) > now or v.get("fast_fails", 0) > 0
+    }
+    entry = data.setdefault(model, {"fast_fails": 0, "until": 0})
+    if entry.get("until", 0) <= now:
+        entry["until"] = 0
+    streak = int(entry.get("fast_fails", 0)) + 1
+    if streak >= limit:
+        until = now + cooldown
+        entry["fast_fails"] = 0
+        entry["until"] = until
+        out = f"quarantined {limit} {until}"
+    else:
+        entry["fast_fails"] = streak
+        out = f"streak {streak} {limit}"
+    tmp = cfile.with_suffix(f".{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8", newline="\n")
+    tmp.replace(cfile)
+    print(out)
+'
+}
+
+model_clear_fast_fails() {
+  local f="$STATE_DIR/cooldown.json"
+  [[ -f "$f" ]] || return 0
+  CD_STATE="$STATE_DIR" CD_MODEL="$1" python3 -I -c '
+import fcntl, json, os, time
+from pathlib import Path
+
+state = Path(os.environ["CD_STATE"])
+model = os.environ["CD_MODEL"]
+cfile = state / "cooldown.json"
+lfile = state / ".cooldown.lock"
+
+with open(lfile, "w", encoding="utf-8") as lock:
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    try:
+        data = json.loads(cfile.read_text(encoding="utf-8")) if cfile.is_file() else {}
+    except Exception:
+        data = {}
+    now = int(time.time())
+    data.pop(model, None)
+    data = {
+        k: v for k, v in data.items()
+        if v.get("until", 0) > now or v.get("fast_fails", 0) > 0
+    }
+    if data:
+        tmp = cfile.with_suffix(f".{os.getpid()}.tmp")
+        tmp.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8", newline="\n")
+        tmp.replace(cfile)
+    elif cfile.is_file():
+        cfile.unlink()
+'
+}
+
+# pool_has_healthy_model POOL -> 0 when at least one model in POOL is not quarantined.
+pool_has_healthy_model() {
+  local m
+  while read -r m; do
+    [[ -n "$m" ]] || continue
+    model_is_quarantined "$m" || return 0
+  done < <(models_for "$1")
+  return 1
+}
+
+# --- Disk space guard -------------------------------------------------------
+available_disk_mb() {
+  local dir="${1:-$STATE_DIR}"
+  mkdir -p "$dir"
+  df -Pm "$dir" 2>/dev/null | awk 'NR==2 {print $4}'
+}
+
+# check_disk_space -> 0 when free MB in STATE_DIR >= RELAY_MIN_DISK_MB (or guard disabled).
+check_disk_space() {
+  [[ "$RELAY_MIN_DISK_MB" =~ ^[0-9]+$ ]] || die "RELAY_MIN_DISK_MB must be a non-negative integer (got '$RELAY_MIN_DISK_MB')"
+  ((RELAY_MIN_DISK_MB == 0)) && return 0
+  local avail
+  avail="$(available_disk_mb "$STATE_DIR")"
+  [[ "$avail" =~ ^[0-9]+$ ]] || return 0
+  if ((avail < RELAY_MIN_DISK_MB)); then
+    log "low disk space in $STATE_DIR: ${avail}MB free < ${RELAY_MIN_DISK_MB}MB minimum"
+    return 1
+  fi
+  return 0
+}
+
+# --- Bounded verify-error feedback for the next model attempt ---------------
+append_err_feedback() {
+  local errf="$1" promptf="$2"
+  [[ "$RELAY_ERR_FEEDBACK" == "1" && -s "$errf" ]] || return 0
+  local max_lines="${RELAY_ERR_FEEDBACK_LINES:-40}"
+  [[ "$max_lines" =~ ^[1-9][0-9]*$ ]] || max_lines=40
+  {
+    printf '\n---\n'
+    printf '## Previous verify failure (avoid repeating this error)\n'
+    printf 'A previous model attempt failed verification. The git working tree has been reset to a clean commit; use the summary below only as context so you do not repeat the same mistake.\n\n'
+    printf '```text\n'
+    head -n "$max_lines" "$errf"
+    printf '```\n'
+  } >>"$promptf"
 }
 
 # Refuse to run anywhere except a clone made by bootstrap.sh on a relay/* branch.
@@ -230,15 +385,17 @@ sandbox_label() {
 # that ignores SIGTERM would keep running (and editing /work) without this.
 sandbox_kill() {
   [[ "$SANDBOX" == "1" && -n "${1:-}" ]] || return 0
-  docker rm -f "$1" >/dev/null 2>&1 || true
+  timeout --kill-after=10 30 docker rm -f "$1" </dev/null >/dev/null 2>&1 || true
 }
 
 # Remove every container this clone left behind (crash, kill -9, reboot).
+# Strictly scoped to containers labeled for this freeshift clone; never prunes
+# images or touches unrelated host containers/networks.
 sandbox_cleanup() {
   [[ "$SANDBOX" == "1" ]] || return 0
   local ids=()
-  mapfile -t ids < <(docker ps -aq --filter "label=$(sandbox_label)" 2>/dev/null || true)
-  ((${#ids[@]} == 0)) || docker rm -f "${ids[@]}" >/dev/null 2>&1 || true
+  mapfile -t ids < <(timeout --kill-after=10 30 docker ps -aq --filter "label=$(sandbox_label)" </dev/null 2>/dev/null || true)
+  ((${#ids[@]} == 0)) || timeout --kill-after=10 30 docker rm -f "${ids[@]}" </dev/null >/dev/null 2>&1 || true
 }
 
 # is_missing_image_error LOG RC -> 0 when `docker run` failed with exit 125

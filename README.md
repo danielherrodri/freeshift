@@ -122,8 +122,11 @@ Everything is in `relay.env` (git-ignored, no secrets). The important ones:
 | `RELAY_RUNNER` | `opencode run -m {model} {prompt}` | How to call your agent. `{model}`, `{prompt}`, `{prompt_file}` are shell-quoted for you. |
 | `RELAY_TASK_TIMEOUT` / `VERIFY_TIMEOUT` | 1800 / 900 s | Per attempt. |
 | `RELAY_MAX_HOURS` / `RELAY_MAX_TASKS` | 10 / 0 | Budget for one run. |
-| `RELAY_MIN_RUNTIME` / `RELAY_MAX_INFRA_FAILS` | 5 s / 3 | Circuit breaker. |
-| `RELAY_QUOTA_BACKOFF` / `RELAY_QUOTA_MAX_WAITS` | 900 s / 4 | Wait when the whole pool is out of quota, and how many waits per task before it is left pending. |
+| `RELAY_MIN_RUNTIME` / `RELAY_MODEL_FAST_FAILS` / `RELAY_MODEL_COOLDOWN` | 5 s / 2 / 1800 s | Per-model quarantine after consecutive fast failures; global circuit breaker (`exit 2`) only when every model in the pool is quarantined. |
+| `RELAY_QUOTA_BACKOFF` / `RELAY_QUOTA_MAX_WAITS` | 900 s / 4 | Wait when the whole pool is out of quota, and waits before `exit 75` (when `RELAY_WAIT_QUOTA=0`). |
+| `RELAY_WAIT_QUOTA` / `RELAY_QUOTA_MAX_BACKOFF` | 0 / 1800 s | 1 = wait continuously with capped exponential backoff (still respecting `RELAY_MAX_HOURS`). |
+| `RELAY_ERR_FEEDBACK` / `RELAY_ERR_FEEDBACK_LINES` | 1 / 40 | Append a bounded summary of `state/<task>.err` to the next model's prompt after a verify failure. |
+| `RELAY_MIN_DISK_MB` | 1024 | Minimum free MB in `state/` before starting tasks (`0` disables; stops with `exit 77`). |
 | `RELAY_QUOTA_RE` | 429, rate limit, quota... | Extended regex (case-insensitive) searched in the last `RELAY_QUOTA_TAIL` (40) lines of a failed attempt. |
 | `USE_AGY` / `AGY_SANDBOX` | 0 / 0 | 1 = Antigravity's `agy` goes first in every pool (see below). |
 | `RELAY_PARALLEL` / `RELAY_POOL_PARALLEL` | 1 / empty | Tasks at once, in total and per pool (`code=2 docs=1`). 1 = serial (see below). |
@@ -266,9 +269,11 @@ two bash behaviours that freeshift avoids, and that `doctor.sh` checks for.
 the agent login expired, the image lacks the CLI, the model list changed.
 Run `doctor.sh`, then start again. No task was marked as failed.
 
-**The run stopped with "out of quota".** Every model in a pool kept answering with a
-quota error. The task is still `pending`; start the watchdog again when the quota is
-back, or add models to that pool. What the agent had written is in `state/partial/`.
+**The run stopped with "out of quota" (`exit 75`).** Every model in a pool kept answering with a quota error (with `RELAY_WAIT_QUOTA=0`). The task is still `pending`; start the watchdog again when the quota is back, add models to that pool, or set `RELAY_WAIT_QUOTA=1` to keep waiting with capped exponential backoff. What the agent had written is in `state/partial/`.
+
+**Low disk space (`exit 77`).** Free space in `state/` dropped below `RELAY_MIN_DISK_MB` (default `1024` MB). The run stops cleanly leaving tasks `pending` so logs or Docker layers don't fill the VPS disk.
+
+**Running 24/7 with `systemd`.** Copy [examples/freeshift.service](examples/freeshift.service) to `/etc/systemd/system/`, set `User` and `WorkingDirectory` to your relay clone, and enable it. It sets `RELAY_WAIT_QUOTA=1` and `RestartPreventExitStatus=0 2 76 77` so crashes restart automatically while terminal stops (`0` finished, `2` all models quarantined, `76` image build failed, `77` low disk) do not loop.
 
 ## Tests
 

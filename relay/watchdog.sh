@@ -43,7 +43,6 @@ else
 fi
 
 START_TS="${RELAY_START_TS:-$(date +%s)}"
-INFRA_FAILS=0
 DONE_THIS_RUN=0
 STOP_REASON="queue finished"
 
@@ -109,6 +108,11 @@ touches_relay() {
 
 run_task() {
   local tid="$1" pool verify max_attempts title base prompt_host prompt_arg
+  if ! check_disk_space; then
+    queue mark "$tid" pending --note "low disk space (< ${RELAY_MIN_DISK_MB}MB free)"
+    STOP_REASON="low disk space (< ${RELAY_MIN_DISK_MB}MB free in $STATE_DIR)"
+    exit 77
+  fi
   pool="$(queue get "$tid" pool)"
   verify="$(queue get "$tid" verify_cmd)"
   title="$(queue get "$tid" title)"
@@ -122,26 +126,61 @@ run_task() {
   [[ ${#models[@]} -gt 0 ]] || die "pool '$pool' has no models in $RELAY_MODELS"
 
   prompt_host="$STATE_DIR/prompts/$tid.md"
-  queue prompt "$tid" >"$prompt_host"
   if [[ "$SANDBOX" == "1" ]]; then prompt_arg=/relay/prompt.md; else prompt_arg="$prompt_host"; fi
 
   queue mark "$tid" running
   log "== $tid ($title) pool=$pool attempts<=$max_attempts"
 
   local attempt model inner cmd vcmd cname logf vlogf errf t0 elapsed rc vrc k pick try=0 quota_waits=0 used_sandbox=0 img_rebuilt=0
+  local cur_backoff="$RELAY_QUOTA_BACKOFF" has_healthy=0 now_ts deadline remaining wait_sec ff_out ff_kind ff_a ff_b
   local -A quota_out=()   # models out of quota since the last wait
   errf="$STATE_DIR/$tid.err"
   for ((attempt = 1; attempt <= max_attempts; attempt++)); do
-    # First model in rotation that still has quota.
+    # First healthy (non-quarantined) model in rotation that still has quota.
     model=""
+    has_healthy=0
     for ((k = 0; k < ${#models[@]}; k++)); do
       pick="${models[$(((attempt - 1 + k) % ${#models[@]}))]}"
+      if model_is_quarantined "$pick"; then continue; fi
+      has_healthy=1
       if [[ -z "${quota_out[$pick]:-}" ]] && ! quota_is_out "$pick"; then model="$pick"; break; fi
     done
+    if ((has_healthy == 0)); then
+      queue mark "$tid" pending --note "circuit breaker: all models in pool '$pool' quarantined"
+      log "$tid: circuit breaker: all models in pool '$pool' are quarantined; task left pending"
+      STOP_REASON="circuit breaker: all models in pool '$pool' quarantined; see $STATE_DIR/logs/$tid-*"
+      exit 2
+    fi
     if [[ -z "$model" ]]; then
       quota_waits=$((quota_waits + 1))
-      if ((quota_waits > RELAY_QUOTA_MAX_WAITS)) \
-        || (($(date +%s) + RELAY_QUOTA_BACKOFF - START_TS > RELAY_MAX_HOURS * 3600)); then
+      now_ts=$(date +%s)
+      deadline=$((START_TS + RELAY_MAX_HOURS * 3600))
+      remaining=$((deadline - now_ts))
+      if [[ "$RELAY_WAIT_QUOTA" == "1" ]]; then
+        if ((remaining <= 0)); then
+          queue mark "$tid" pending --note "time budget of ${RELAY_MAX_HOURS}h reached while waiting for quota"
+          log "$tid: time budget of ${RELAY_MAX_HOURS}h reached while waiting for quota; task left pending"
+          STOP_REASON="time budget of ${RELAY_MAX_HOURS}h used"
+          exit 0
+        fi
+        wait_sec="$cur_backoff"
+        ((wait_sec > RELAY_QUOTA_MAX_BACKOFF)) && wait_sec="$RELAY_QUOTA_MAX_BACKOFF"
+        ((wait_sec > remaining)) && wait_sec="$remaining"
+        log "$tid: every healthy model in pool '$pool' is out of quota; waiting ${wait_sec}s (continuous wait #$quota_waits)"
+        notify "freeshift: $tid waiting ${wait_sec}s for quota (pool $pool, continuous wait #$quota_waits)"
+        if is_parallel; then
+          for pick in "${models[@]}"; do
+            model_is_quarantined "$pick" || quota_mark "$pick" "$wait_sec"
+          done
+        fi
+        sleep "$wait_sec"
+        cur_backoff=$((cur_backoff * 2))
+        ((cur_backoff > RELAY_QUOTA_MAX_BACKOFF)) && cur_backoff="$RELAY_QUOTA_MAX_BACKOFF"
+        quota_out=()
+        ((attempt--)) || true
+        continue
+      fi
+      if ((quota_waits > RELAY_QUOTA_MAX_WAITS)) || ((remaining < RELAY_QUOTA_BACKOFF)); then
         queue mark "$tid" pending --note "out of quota in pool '$pool'; retry in the next run"
         log "$tid: every model in pool '$pool' is out of quota; task left pending"
         STOP_REASON="out of quota in pool '$pool'; $tid left pending for the next run"
@@ -154,6 +193,11 @@ run_task() {
       ((attempt--)) || true
       continue
     fi
+
+    # Rebuild the prompt cleanly each attempt and append bounded feedback from
+    # a prior verify failure on this task (if any), without touching repo files.
+    queue prompt "$tid" >"$prompt_host"
+    append_err_feedback "$errf" "$prompt_host"
 
     try=$((try + 1))
     logf="$STATE_DIR/logs/$tid-$attempt-${model//[\/:]/_}.log"
@@ -176,7 +220,7 @@ run_task() {
 
     log "$tid attempt $attempt/$max_attempts with $model"
     t0=$(date +%s)
-    if timeout --kill-after=30 "$RELAY_TASK_TIMEOUT" bash -c "$cmd" >"$logf" 2>&1; then rc=0; else rc=$?; fi
+    if timeout --kill-after=30 "$RELAY_TASK_TIMEOUT" bash -c "$cmd" </dev/null 9>&- >"$logf" 2>&1; then rc=0; else rc=$?; fi
     sandbox_kill "$cname"   # a stubborn agent survives `timeout`; stop it before touching /work
     elapsed=$(($(date +%s) - t0))
 
@@ -202,29 +246,36 @@ run_task() {
       log "$tid: $model is out of quota (exit $rc); not counted as a failure"
       save_partial "$base" "$STATE_DIR/partial/$tid-$try-${model//[\/:]/_}.patch"
       restore "$base"
-      INFRA_FAILS=0   # it reached the provider: the setup works
+      model_clear_fast_fails "$model"   # it reached the provider: the setup works
       quota_out[$model]=1
       quota_mark "$model"   # parallel mode: the other workers skip it too
       ((attempt--)) || true
       continue
     fi
-    queue mark "$tid" running --attempt --model "$model"
 
-    # Circuit breaker: a model that dies in a second did not try, the setup is broken.
+    # Fast failure (< RELAY_MIN_RUNTIME): quarantine this model after
+    # RELAY_MODEL_FAST_FAILS consecutive fast failures; only trip the global
+    # circuit breaker (exit 2) when no healthy model remains in the pool.
     if [[ $rc -ne 0 && $elapsed -lt $RELAY_MIN_RUNTIME ]]; then
-      INFRA_FAILS=$((INFRA_FAILS + 1))
-      log "$tid: $model exited $rc after ${elapsed}s (infra failure $INFRA_FAILS/$RELAY_MAX_INFRA_FAILS): $(tail -n 3 "$logf" | tr '\n' ' ')"
+      ff_out="$(model_record_fast_fail "$model")"
+      read -r ff_kind ff_a ff_b <<<"$ff_out"
       restore "$base"
-      if ((INFRA_FAILS >= RELAY_MAX_INFRA_FAILS)); then
-        queue mark "$tid" pending --note "circuit breaker: setup failing, task not blamed"
-        STOP_REASON="circuit breaker after $INFRA_FAILS instant failures; see $logf"
+      if [[ "$ff_kind" == "quarantined" ]]; then
+        log "$tid: $model quarantined for ${RELAY_MODEL_COOLDOWN}s after $ff_a consecutive fast failures (exit $rc in ${elapsed}s): $(tail -n 3 "$logf" | tr '\n' ' ')"
+      else
+        log "$tid: $model exited $rc after ${elapsed}s (fast failure $ff_a/$ff_b): $(tail -n 3 "$logf" | tr '\n' ' ')"
+      fi
+      if ! pool_has_healthy_model "$pool"; then
+        queue mark "$tid" pending --note "circuit breaker: all models in pool '$pool' quarantined"
+        STOP_REASON="circuit breaker: all models in pool '$pool' quarantined; see $logf"
         exit 2
       fi
-      ((attempt--)) || true  # an infra failure does not spend the task's attempts
-      if ((${#models[@]} > 1)); then models=("${models[@]:1}" "${models[0]}"); fi
+      ((attempt--)) || true  # a fast infra failure does not spend the task's attempts
       continue
     fi
-    INFRA_FAILS=0
+    model_clear_fast_fails "$model"
+    cur_backoff="$RELAY_QUOTA_BACKOFF"
+    queue mark "$tid" running --attempt --model "$model"
 
     if [[ $rc -ne 0 ]]; then
       log "$tid: $model exited $rc after ${elapsed}s"
@@ -256,14 +307,14 @@ run_task() {
     # Verify runs in the sandbox too: the tests may be code the agent just wrote.
     vlogf="$STATE_DIR/logs/$tid-verify.$$.$try.tmp"
     vcmd="$(sandbox_wrap "$verify" "" "$cname-verify")"
-    if timeout --kill-after=30 "$VERIFY_TIMEOUT" bash -c "$vcmd" >"$vlogf" 2>&1; then vrc=0; else vrc=$?; fi
+    if timeout --kill-after=30 "$VERIFY_TIMEOUT" bash -c "$vcmd" </dev/null 9>&- >"$vlogf" 2>&1; then vrc=0; else vrc=$?; fi
     sandbox_kill "$cname-verify"
     if [[ "$SANDBOX" == "1" ]] && is_missing_image_error "$vlogf" "$vrc"; then
       cat "$vlogf" >>"$logf"
       log "$tid: sandbox image $SANDBOX_IMAGE missing during verify (exit 125)"
       if ((img_rebuilt == 0)) && ensure_worker_image; then
         img_rebuilt=1
-        if timeout --kill-after=30 "$VERIFY_TIMEOUT" bash -c "$vcmd" >"$vlogf" 2>&1; then vrc=0; else vrc=$?; fi
+        if timeout --kill-after=30 "$VERIFY_TIMEOUT" bash -c "$vcmd" </dev/null 9>&- >"$vlogf" 2>&1; then vrc=0; else vrc=$?; fi
         sandbox_kill "$cname-verify"
       else
         rm -f "$vlogf"
@@ -391,13 +442,13 @@ merge_result() {
     verify="$(queue get "$tid" verify_cmd)"
     vlogf="$STATE_DIR/logs/$tid-merge-verify.$$.tmp"
     vcmd="$(sandbox_wrap "$verify" "" "freeshift-$$-$tid-merge")"
-    if timeout --kill-after=30 "$VERIFY_TIMEOUT" bash -c "$vcmd" >"$vlogf" 2>&1; then vrc=0; else vrc=$?; fi
+    if timeout --kill-after=30 "$VERIFY_TIMEOUT" bash -c "$vcmd" </dev/null 9>&- >"$vlogf" 2>&1; then vrc=0; else vrc=$?; fi
     sandbox_kill "freeshift-$$-$tid-merge"
     if [[ "$SANDBOX" == "1" ]] && is_missing_image_error "$vlogf" "$vrc"; then
       cat "$vlogf" >>"$STATE_DIR/logs/$tid-merge.log"
       log "$tid: sandbox image $SANDBOX_IMAGE missing during merge verify (exit 125)"
       if ensure_worker_image; then
-        if timeout --kill-after=30 "$VERIFY_TIMEOUT" bash -c "$vcmd" >"$vlogf" 2>&1; then vrc=0; else vrc=$?; fi
+        if timeout --kill-after=30 "$VERIFY_TIMEOUT" bash -c "$vcmd" </dev/null 9>&- >"$vlogf" 2>&1; then vrc=0; else vrc=$?; fi
         sandbox_kill "freeshift-$$-$tid-merge"
       else
         rm -f "$vlogf"
@@ -449,6 +500,7 @@ reap_workers() {
       0) if [[ -f "$STATE_DIR/results/$tid" ]]; then merge_result "$tid"; fi ;;  # else blocked
       75) PAR_RC=75; STOP_REASON="out of quota; $tid left pending for the next run" ;;
       76) PAR_RC=76; STOP_REASON="sandbox image build failed for $tid; see $STATE_DIR/logs/docker-build.log" ;;
+      77) PAR_RC=77; STOP_REASON="low disk space (< ${RELAY_MIN_DISK_MB}MB free in $STATE_DIR)" ;;
       2) PAR_RC=2; STOP_REASON="circuit breaker in the worker for $tid; see its logs" ;;
       *) PAR_RC=1; STOP_REASON="worker for $tid failed (exit $rc); see $WATCHDOG_LOG"
          queue mark "$tid" pending --note "worker failed (exit $rc)" ;;
@@ -465,10 +517,14 @@ run_parallel() {
     reap_workers
     if [[ -z "$stopping" ]]; then
       if ((PAR_RC != 0)); then stopping=1
-      elif (($(date +%s) - START_TS > RELAY_MAX_HOURS * 3600)); then
+      elif (($(date +%s) - START_TS >= RELAY_MAX_HOURS * 3600)); then
         STOP_REASON="time budget of ${RELAY_MAX_HOURS}h used"; stopping=1
       elif ((RELAY_MAX_TASKS > 0 && DONE_THIS_RUN >= RELAY_MAX_TASKS)); then
         STOP_REASON="task budget of $RELAY_MAX_TASKS reached"; stopping=1
+      elif ! check_disk_space; then
+        PAR_RC=77
+        STOP_REASON="low disk space (< ${RELAY_MIN_DISK_MB}MB free in $STATE_DIR)"
+        stopping=1
       fi
       [[ -z "$stopping" ]] || log "no new tasks: $STOP_REASON; waiting for ${#WORKER_PID[@]} running task(s)"
     fi
@@ -477,6 +533,12 @@ run_parallel() {
       while read -r tid pool; do
         [[ -n "$tid" ]] || continue
         ready=$((ready + 1))
+        if ! pool_has_healthy_model "$pool"; then
+          PAR_RC=2
+          STOP_REASON="circuit breaker: all models in pool '$pool' are quarantined"
+          stopping=1
+          break
+        fi
         ((${#WORKER_PID[@]} < RELAY_PARALLEL)) || break
         if ((RELAY_MAX_TASKS > 0 && DONE_THIS_RUN + ${#WORKER_PID[@]} >= RELAY_MAX_TASKS)); then break; fi
         busy=0
@@ -487,12 +549,18 @@ run_parallel() {
       done < <(queue ready)
     fi
     if ((${#WORKER_PID[@]} == 0)); then
+      sandbox_cleanup   # idle between waves: safe to reap any orphan clone containers
       [[ -z "$stopping" ]] || break
       if ((ready == 0)); then STOP_REASON="no runnable tasks left"; break; fi
     fi
     sleep 1
   done
 }
+
+if ! check_disk_space; then
+  STOP_REASON="low disk space (< ${RELAY_MIN_DISK_MB}MB free in $STATE_DIR)"
+  exit 77
+fi
 
 if [[ "$SANDBOX" == "1" ]]; then
   ensure_worker_image || {
@@ -515,16 +583,21 @@ if is_parallel; then
 fi
 
 while ! is_parallel; do
-  if (($(date +%s) - START_TS > RELAY_MAX_HOURS * 3600)); then
+  if (($(date +%s) - START_TS >= RELAY_MAX_HOURS * 3600)); then
     STOP_REASON="time budget of ${RELAY_MAX_HOURS}h used"; break
   fi
   if ((RELAY_MAX_TASKS > 0 && DONE_THIS_RUN >= RELAY_MAX_TASKS)); then
     STOP_REASON="task budget of $RELAY_MAX_TASKS reached"; break
   fi
+  if ! check_disk_space; then
+    STOP_REASON="low disk space (< ${RELAY_MIN_DISK_MB}MB free in $STATE_DIR)"
+    exit 77
+  fi
   if ! TID="$(queue next)"; then
     STOP_REASON="no runnable tasks left"; break
   fi
   run_task "$TID"   # called bare so errexit stays on inside it
+  sandbox_cleanup   # periodic sweep of clone containers between tasks
   sleep "$RELAY_SLEEP"
 done
 

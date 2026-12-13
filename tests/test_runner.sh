@@ -188,3 +188,36 @@ err_count="$(grep -c '^FAIL: test_case_' "$HUGE_ERR")"
 [[ "$err_count" -le 50 ]] || { echo "FAIL expected <= 50 error lines, got $err_count"; exit 1; }
 grep -Fq "noise_line_200" "$HUGE_ERR" || { echo "FAIL huge .err missing tail"; exit 1; }
 echo "ok   write_verify_error caps error context at 50 lines plus last 40 tail lines"
+
+# --- per-model fast-fail quarantine, err feedback and disk space guard ----
+RELAY_MODEL_FAST_FAILS=2
+RELAY_MODEL_COOLDOWN=60
+rm -f "$STATE_DIR/cooldown.json"
+check "fast-fail 1 records streak" "$(model_record_fast_fail m/flaky)" "streak 1 2"
+if model_is_quarantined m/flaky; then echo "FAIL quarantined after 1 fast-fail"; exit 1; fi
+out_q="$(model_record_fast_fail m/flaky)"
+[[ "$out_q" == "quarantined 2 "* ]] || { echo "FAIL expected quarantine on 2nd fast-fail, got: $out_q"; exit 1; }
+model_is_quarantined m/flaky || { echo "FAIL m/flaky not quarantined"; exit 1; }
+model_clear_fast_fails m/flaky
+if model_is_quarantined m/flaky; then echo "FAIL m/flaky still quarantined after clear"; exit 1; fi
+echo "ok   per-model fast-fail quarantine and clear work"
+
+PROMPT_F="$TMP/prompt_fb.md"
+ERR_F="$TMP/fb.err"
+printf '# Task T01: test\n' > "$PROMPT_F"
+for i in $(seq 1 60); do echo "err_line_$i"; done > "$ERR_F"
+RELAY_ERR_FEEDBACK=1
+RELAY_ERR_FEEDBACK_LINES=10
+append_err_feedback "$ERR_F" "$PROMPT_F"
+grep -q "Previous verify failure" "$PROMPT_F" || { echo "FAIL feedback header missing"; exit 1; }
+grep -Fq "err_line_10" "$PROMPT_F" || { echo "FAIL feedback missing line 10"; exit 1; }
+if grep -Fq "err_line_11" "$PROMPT_F"; then echo "FAIL feedback exceeded RELAY_ERR_FEEDBACK_LINES"; exit 1; fi
+echo "ok   append_err_feedback injects bounded error summary"
+
+RELAY_MIN_DISK_MB=0
+check_disk_space || { echo "FAIL RELAY_MIN_DISK_MB=0 should disable guard"; exit 1; }
+RELAY_MIN_DISK_MB=999999999
+if check_disk_space 2>/dev/null; then echo "FAIL check_disk_space did not fail on impossible threshold"; exit 1; fi
+RELAY_MIN_DISK_MB=1
+check_disk_space || { echo "FAIL check_disk_space failed on 1MB threshold"; exit 1; }
+echo "ok   check_disk_space enforces RELAY_MIN_DISK_MB"

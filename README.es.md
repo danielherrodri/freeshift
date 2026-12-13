@@ -123,8 +123,11 @@ Todo va en `relay.env` (ignorado por git, sin secretos). Lo importante:
 | `RELAY_RUNNER` | `opencode run -m {model} {prompt}` | Cómo llamar a tu agente. `{model}`, `{prompt}` y `{prompt_file}` se entrecomillan solos. |
 | `RELAY_TASK_TIMEOUT` / `VERIFY_TIMEOUT` | 1800 / 900 s | Por intento. |
 | `RELAY_MAX_HOURS` / `RELAY_MAX_TASKS` | 10 / 0 | Límite de una corrida. |
-| `RELAY_MIN_RUNTIME` / `RELAY_MAX_INFRA_FAILS` | 5 s / 3 | Cortacircuitos. |
-| `RELAY_QUOTA_BACKOFF` / `RELAY_QUOTA_MAX_WAITS` | 900 s / 4 | Espera cuando todo el grupo está sin cuota, y cuántas esperas por tarea antes de dejarla pendiente. |
+| `RELAY_MIN_RUNTIME` / `RELAY_MODEL_FAST_FAILS` / `RELAY_MODEL_COOLDOWN` | 5 s / 2 / 1800 s | Cuarentena por modelo tras fallos rápidos consecutivos; cortacircuitos global (`exit 2`) solo cuando todo el grupo está en cuarentena. |
+| `RELAY_QUOTA_BACKOFF` / `RELAY_QUOTA_MAX_WAITS` | 900 s / 4 | Espera cuando todo el grupo está sin cuota y esperas antes de `exit 75` (con `RELAY_WAIT_QUOTA=0`). |
+| `RELAY_WAIT_QUOTA` / `RELAY_QUOTA_MAX_BACKOFF` | 0 / 1800 s | 1 = espera continua con backoff exponencial con techo (respetando `RELAY_MAX_HOURS`). |
+| `RELAY_ERR_FEEDBACK` / `RELAY_ERR_FEEDBACK_LINES` | 1 / 40 | Anexa un resumen acotado de `state/<tarea>.err` al prompt del siguiente modelo tras fallar `verify_cmd`. |
+| `RELAY_MIN_DISK_MB` | 1024 | Espacio libre mínimo en MB en `state/` antes de lanzar tareas (`0` lo desactiva; sale con `exit 77`). |
 | `RELAY_QUOTA_RE` | 429, rate limit, quota... | Expresión regular extendida (sin distinguir mayúsculas) que se busca en las últimas `RELAY_QUOTA_TAIL` (40) líneas de un intento fallido. |
 | `USE_AGY` / `AGY_SANDBOX` | 0 / 0 | 1 = `agy` de Antigravity va primero en cada grupo (ver abajo). |
 | `RELAY_PARALLEL` / `RELAY_POOL_PARALLEL` | 1 / vacío | Tareas a la vez, en total y por grupo (`code=2 docs=1`). 1 = en serie (ver abajo). |
@@ -268,10 +271,11 @@ dos comportamientos de bash que freeshift evita y que `doctor.sh` revisa.
 la sesión del agente venció, a la imagen le falta la CLI o cambió la lista de modelos.
 Corre `doctor.sh` y vuelve a arrancar. Ninguna tarea quedó marcada como fallida.
 
-**La corrida se detuvo por "out of quota".** Todos los modelos de un grupo siguieron
-respondiendo con error de cuota. La tarea sigue `pending`; arranca el watchdog cuando
-regrese la cuota o agrega modelos a ese grupo. Lo que el agente había escrito está en
-`state/partial/`.
+**La corrida se detuvo por "out of quota" (`exit 75`).** Todos los modelos de un grupo siguieron respondiendo con error de cuota (con `RELAY_WAIT_QUOTA=0`). La tarea sigue `pending`; arranca el watchdog cuando regrese la cuota, agrega modelos a ese grupo o activa `RELAY_WAIT_QUOTA=1` para seguir esperando con backoff exponencial con techo. Lo que el agente había escrito está en `state/partial/`.
+
+**Poco espacio en disco (`exit 77`).** El espacio libre en `state/` bajó de `RELAY_MIN_DISK_MB` (1024 MB por omisión). La corrida se detiene limpiamente dejando las tareas en `pending` para no llenar el disco del VPS.
+
+**Operación 24/7 con `systemd`.** Copia [examples/freeshift.service](examples/freeshift.service) a `/etc/systemd/system/`, ajusta `User` y `WorkingDirectory` a tu clon del relay y actívalo. Usa `RELAY_WAIT_QUOTA=1` y `RestartPreventExitStatus=0 2 76 77` para reiniciar tras caídas pero no ciclar si la cola terminó (`0`), todo el grupo entró en cuarentena (`2`), falló el build de la imagen (`76`) o falta disco (`77`).
 
 ## Pruebas
 

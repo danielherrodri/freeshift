@@ -33,6 +33,21 @@ case "$model" in
       echo "RESOURCE_EXHAUSTED: You exceeded your current quota" >&2; exit 1
     fi
     model=fake/good ;;
+  fake/quota-twice)
+    mkdir -p "$FAKE_MARKS"
+    cnt=0
+    [[ -f "$FAKE_MARKS/$task.cnt" ]] && cnt="$(cat "$FAKE_MARKS/$task.cnt")"
+    cnt=$((cnt + 1))
+    echo "$cnt" > "$FAKE_MARKS/$task.cnt"
+    if ((cnt <= 2)); then
+      echo "Error: 429 Too Many Requests: quota exhausted (hit $cnt)" >&2; exit 1
+    fi
+    model=fake/good ;;
+  fake/check-feedback)
+    sleep 1
+    grep -q "Previous verify failure" "$prompt_file" || { echo "missing feedback header in prompt" >&2; exit 1; }
+    grep -q "AssertionError" "$prompt_file" || { echo "missing AssertionError in prompt feedback" >&2; exit 1; }
+    model=fake/good ;;
   fake/par)
     mkdir -p "$FAKE_MARKS"
     t0="$(date +%s.%N)"
