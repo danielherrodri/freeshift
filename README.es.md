@@ -108,9 +108,9 @@ python3 ops/relay/queue.py validate        # revisa la cola
 python3 ops/relay/queue.py summary         # conteos y tareas bloqueadas
 python3 ops/relay/queue.py ready           # tareas que podrían arrancar ya, con su grupo
 python3 ops/relay/queue.py prompt T01      # ve exactamente lo que recibe el agente
-python3 ops/relay/queue.py unblock T07     # o: unblock --all
-tail -f ops/relay/state/watchdog.log       # sigue la corrida
-ls ops/relay/state/logs/                   # un registro por cada intento de tarea
+python3 ops/relay/queue.py unblock T07 [T08...] # o: unblock --all (limpia contadores de fallos y state/*.err; conserva state/partial/)
+tail -f ops/relay/state/watchdog.log            # sigue la corrida
+ls ops/relay/state/logs/                        # un registro por intento (resumen de fallos de verify en state/<tarea>.err)
 bash ops/relay/publish.sh                  # sube relay/* y abre un PR en borrador
 ```
 
@@ -260,8 +260,9 @@ confíes tu código.
 Se cortó la plantilla del runner. Lee [docs/the-brace-bug.md](docs/the-brace-bug.md):
 dos comportamientos de bash que freeshift evita y que `doctor.sh` revisa.
 
-**Una tarea quedó `blocked`.** Lee `state/logs/<tarea>-*.log`, corrige la
-especificación o la prueba, corre `queue.py unblock <tarea>` y arranca de nuevo.
+**Una tarea quedó `blocked`.** Lee `state/<tarea>.err` (resumen de causa raíz con contexto de errores y cola final) y `state/logs/<tarea>-*.log`, corrige la especificación o la prueba, corre `queue.py unblock <tarea>` (o `unblock --all`) para limpiar contadores de fallos y borrar `.err` (los parches en `state/partial/` se conservan), y arranca de nuevo.
+
+**La imagen Docker del worker faltaba o fue borrada con `prune` (`exit 125`).** `watchdog.sh` verifica `SANDBOX_IMAGE` al arrancar y ante un `exit 125` a mitad de turno, reconstruyéndola automáticamente desde `Dockerfile.worker` con un `flock` compartido (`state/docker-build.lock`) sin gastar intento ni disparar el cortacircuitos. Si `docker build` falla, la corrida se detiene limpiamente con código 76 y deja la tarea `pending` (revisa `state/logs/docker-build.log`).
 
 **La corrida se detuvo por "circuit breaker".** Algo fuera de las tareas está roto:
 la sesión del agente venció, a la imagen le falta la CLI o cambió la lista de modelos.

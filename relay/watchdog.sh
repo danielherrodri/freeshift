@@ -37,8 +37,9 @@ if [[ -z "$WORKER_TID" ]]; then
   export RELAY_QUEUE="$STATE_DIR/run/TASKS_QUEUE.json" RELAY_SPECS_DIR="$STATE_DIR/run/specs" RELAY_STATE_DIR="$STATE_DIR"
   queue recover >/dev/null
 else
-  # Worker mode: the main watchdog already froze the queue; use its copy.
-  export RELAY_QUEUE="$STATE_DIR/run/TASKS_QUEUE.json" RELAY_SPECS_DIR="$STATE_DIR/run/specs"
+  # Worker mode: the main watchdog already froze the queue; use its copy and
+  # shared STATE_DIR so docker-build.lock and logs stay shared across workers.
+  export RELAY_QUEUE="$STATE_DIR/run/TASKS_QUEUE.json" RELAY_SPECS_DIR="$STATE_DIR/run/specs" RELAY_STATE_DIR="$STATE_DIR"
 fi
 
 START_TS="${RELAY_START_TS:-$(date +%s)}"
@@ -127,8 +128,9 @@ run_task() {
   queue mark "$tid" running
   log "== $tid ($title) pool=$pool attempts<=$max_attempts"
 
-  local attempt model inner cmd vcmd cname logf t0 elapsed rc vrc k pick try=0 quota_waits=0
+  local attempt model inner cmd vcmd cname logf vlogf errf t0 elapsed rc vrc k pick try=0 quota_waits=0 used_sandbox=0 img_rebuilt=0
   local -A quota_out=()   # models out of quota since the last wait
+  errf="$STATE_DIR/$tid.err"
   for ((attempt = 1; attempt <= max_attempts; attempt++)); do
     # First model in rotation that still has quota.
     model=""
@@ -158,6 +160,7 @@ run_task() {
     [[ -f "$logf" ]] && logf="$STATE_DIR/logs/$tid-$attempt-${model//[\/:]/_}-$try.log"
     # A task re-run after a merge conflict must not overwrite its earlier logs.
     k=2; while [[ -f "$logf" ]]; do logf="${logf%.log}.$k.log"; k=$((k + 1)); done
+    used_sandbox=0
     if is_agy "$model" && [[ "$AGY_SANDBOX" != "1" ]]; then
       inner="$(render_attempt "$model" "$(cat "$prompt_host")" "$prompt_host")" \
         || die "RELAY_AGY_RUNNER template is broken; run doctor.sh"
@@ -168,6 +171,7 @@ run_task() {
         || die "runner template is broken; run doctor.sh"
       cname="freeshift-$$-$tid-$try"
       cmd="$(sandbox_wrap "$inner" "$prompt_host" "$cname")"
+      [[ "$SANDBOX" == "1" ]] && used_sandbox=1
     fi
 
     log "$tid attempt $attempt/$max_attempts with $model"
@@ -175,6 +179,22 @@ run_task() {
     if timeout --kill-after=30 "$RELAY_TASK_TIMEOUT" bash -c "$cmd" >"$logf" 2>&1; then rc=0; else rc=$?; fi
     sandbox_kill "$cname"   # a stubborn agent survives `timeout`; stop it before touching /work
     elapsed=$(($(date +%s) - t0))
+
+    # Missing Docker image (exit 125, e.g. pruned mid-shift): rebuild once and
+    # retry without spending an attempt or tripping the circuit breaker.
+    if [[ "$used_sandbox" == "1" ]] && is_missing_image_error "$logf" "$rc"; then
+      log "$tid: sandbox image $SANDBOX_IMAGE missing during agent run (exit 125)"
+      restore "$base"
+      if ((img_rebuilt == 0)) && ensure_worker_image; then
+        img_rebuilt=1
+        ((attempt--)) || true
+        continue
+      fi
+      queue mark "$tid" pending --note "sandbox image $SANDBOX_IMAGE missing and docker build failed"
+      STOP_REASON="sandbox image $SANDBOX_IMAGE missing and docker build failed; see $STATE_DIR/logs/docker-build.log"
+      exit 76
+    fi
+    img_rebuilt=0
 
     # Out of quota is not a failure: next model, same attempt, clean tree.
     if [[ $rc -ne 0 ]] && is_quota_error "$logf" "$rc"; then
@@ -208,6 +228,7 @@ run_task() {
 
     if [[ $rc -ne 0 ]]; then
       log "$tid: $model exited $rc after ${elapsed}s"
+      queue mark "$tid" running --fail-model "$model"
       restore "$base"; continue
     fi
 
@@ -223,21 +244,52 @@ run_task() {
         continue
       fi
       log "$tid: $model made no changes"
+      queue mark "$tid" running --fail-model "$model"
       restore "$base"; continue
     fi
     if touches_relay; then
       log "$tid: $model edited the relay folder; discarded"
+      queue mark "$tid" running --fail-model "$model"
       restore "$base"; continue
     fi
 
     # Verify runs in the sandbox too: the tests may be code the agent just wrote.
+    vlogf="$STATE_DIR/logs/$tid-verify.$$.$try.tmp"
     vcmd="$(sandbox_wrap "$verify" "" "$cname-verify")"
-    if timeout --kill-after=30 "$VERIFY_TIMEOUT" bash -c "$vcmd" >>"$logf" 2>&1; then vrc=0; else vrc=$?; fi
+    if timeout --kill-after=30 "$VERIFY_TIMEOUT" bash -c "$vcmd" >"$vlogf" 2>&1; then vrc=0; else vrc=$?; fi
     sandbox_kill "$cname-verify"
+    if [[ "$SANDBOX" == "1" ]] && is_missing_image_error "$vlogf" "$vrc"; then
+      cat "$vlogf" >>"$logf"
+      log "$tid: sandbox image $SANDBOX_IMAGE missing during verify (exit 125)"
+      if ((img_rebuilt == 0)) && ensure_worker_image; then
+        img_rebuilt=1
+        if timeout --kill-after=30 "$VERIFY_TIMEOUT" bash -c "$vcmd" >"$vlogf" 2>&1; then vrc=0; else vrc=$?; fi
+        sandbox_kill "$cname-verify"
+      else
+        rm -f "$vlogf"
+        restore "$base"
+        queue mark "$tid" pending --note "sandbox image $SANDBOX_IMAGE missing during verify and docker build failed"
+        STOP_REASON="sandbox image $SANDBOX_IMAGE missing and docker build failed; see $STATE_DIR/logs/docker-build.log"
+        exit 76
+      fi
+      if [[ "$SANDBOX" == "1" ]] && is_missing_image_error "$vlogf" "$vrc"; then
+        cat "$vlogf" >>"$logf"
+        rm -f "$vlogf"
+        restore "$base"
+        queue mark "$tid" pending --note "sandbox image $SANDBOX_IMAGE still missing after rebuild"
+        STOP_REASON="sandbox image $SANDBOX_IMAGE missing after rebuild; see $STATE_DIR/logs/docker-build.log"
+        exit 76
+      fi
+    fi
+    cat "$vlogf" >>"$logf"
     if [[ $vrc -ne 0 ]]; then
-      log "$tid: verify failed ($vrc) after $model"
+      write_verify_error "$tid" "$model" "$vrc" "$verify" "$vlogf" "$errf" "${logf#"$STATE_DIR"/}"
+      rm -f "$vlogf"
+      queue mark "$tid" running --fail-model "$model"
+      log "$tid: verify failed ($vrc) after $model (summary in state/$tid.err)"
       restore "$base"; continue
     fi
+    rm -f "$vlogf" "$errf"
 
     # Commit exactly what the agent changed (staged above). Whatever verify
     # left behind (__pycache__, coverage, build output) is thrown away.
@@ -262,7 +314,9 @@ Verified with: $verify"
     return 0
   done
 
-  queue mark "$tid" blocked --note "failed $max_attempts attempts; logs in state/logs/$tid-*"
+  local bnote="failed $max_attempts attempts; logs in state/logs/$tid-*"
+  if [[ -f "$errf" ]]; then bnote="failed $max_attempts attempts; see state/$tid.err and state/logs/$tid-*"; fi
+  queue mark "$tid" blocked --note "$bnote"
   log "$tid: blocked"
   notify "freeshift: $tid blocked after $max_attempts attempts"
 }
@@ -317,7 +371,8 @@ requeue() {
 }
 
 merge_result() {
-  local tid="$1" wdir="$STATE_DIR/workers/$1" sha wbase model before verify vcmd vrc title
+  local tid="$1" wdir="$STATE_DIR/workers/$1" sha wbase model before verify vcmd vrc title vlogf errf
+  errf="$STATE_DIR/$tid.err"
   read -r sha wbase model <"$STATE_DIR/results/$tid"
   before="$(git -C "$ROOT" rev-parse HEAD)"
   git -C "$ROOT" fetch -q "$wdir" HEAD
@@ -334,17 +389,47 @@ merge_result() {
     fi
     # It applied, but was only verified alone: check it again with the rest.
     verify="$(queue get "$tid" verify_cmd)"
+    vlogf="$STATE_DIR/logs/$tid-merge-verify.$$.tmp"
     vcmd="$(sandbox_wrap "$verify" "" "freeshift-$$-$tid-merge")"
-    if timeout --kill-after=30 "$VERIFY_TIMEOUT" bash -c "$vcmd" >>"$STATE_DIR/logs/$tid-merge.log" 2>&1; then vrc=0; else vrc=$?; fi
+    if timeout --kill-after=30 "$VERIFY_TIMEOUT" bash -c "$vcmd" >"$vlogf" 2>&1; then vrc=0; else vrc=$?; fi
     sandbox_kill "freeshift-$$-$tid-merge"
+    if [[ "$SANDBOX" == "1" ]] && is_missing_image_error "$vlogf" "$vrc"; then
+      cat "$vlogf" >>"$STATE_DIR/logs/$tid-merge.log"
+      log "$tid: sandbox image $SANDBOX_IMAGE missing during merge verify (exit 125)"
+      if ensure_worker_image; then
+        if timeout --kill-after=30 "$VERIFY_TIMEOUT" bash -c "$vcmd" >"$vlogf" 2>&1; then vrc=0; else vrc=$?; fi
+        sandbox_kill "freeshift-$$-$tid-merge"
+      else
+        rm -f "$vlogf"
+        git -C "$ROOT" reset --hard -q "$before"; git -C "$ROOT" clean -fdq
+        queue mark "$tid" pending --note "sandbox image $SANDBOX_IMAGE missing during merge verify and docker build failed"
+        PAR_RC=76
+        STOP_REASON="sandbox image $SANDBOX_IMAGE missing and docker build failed; see $STATE_DIR/logs/docker-build.log"
+        return 0
+      fi
+      if [[ "$SANDBOX" == "1" ]] && is_missing_image_error "$vlogf" "$vrc"; then
+        cat "$vlogf" >>"$STATE_DIR/logs/$tid-merge.log"
+        rm -f "$vlogf"
+        git -C "$ROOT" reset --hard -q "$before"; git -C "$ROOT" clean -fdq
+        queue mark "$tid" pending --note "sandbox image $SANDBOX_IMAGE still missing after rebuild"
+        PAR_RC=76
+        STOP_REASON="sandbox image $SANDBOX_IMAGE missing after rebuild; see $STATE_DIR/logs/docker-build.log"
+        return 0
+      fi
+    fi
+    cat "$vlogf" >>"$STATE_DIR/logs/$tid-merge.log"
     if [[ $vrc -ne 0 ]]; then
+      write_verify_error "$tid" "$model" "$vrc" "$verify" "$vlogf" "$errf" "logs/$tid-merge.log"
+      rm -f "$vlogf"
       git -C "$ROOT" reset --hard -q "$before"; git -C "$ROOT" clean -fdq
       requeue "$tid" "verify failed ($vrc) after merging on top of newer commits"
       return 0
     fi
+    rm -f "$vlogf"
     git -C "$ROOT" checkout -q -- .
     git -C "$ROOT" clean -fdq
   fi
+  rm -f "$errf"
   title="$(queue get "$tid" title)"
   queue mark "$tid" "done" --commit "$(git -C "$ROOT" rev-parse --short HEAD)" --note "ok with $model, merged"
   log "$tid: done with $model ($title), merged into $(git -C "$ROOT" rev-parse --abbrev-ref HEAD)"
@@ -363,6 +448,7 @@ reap_workers() {
     case "$rc" in
       0) if [[ -f "$STATE_DIR/results/$tid" ]]; then merge_result "$tid"; fi ;;  # else blocked
       75) PAR_RC=75; STOP_REASON="out of quota; $tid left pending for the next run" ;;
+      76) PAR_RC=76; STOP_REASON="sandbox image build failed for $tid; see $STATE_DIR/logs/docker-build.log" ;;
       2) PAR_RC=2; STOP_REASON="circuit breaker in the worker for $tid; see its logs" ;;
       *) PAR_RC=1; STOP_REASON="worker for $tid failed (exit $rc); see $WATCHDOG_LOG"
          queue mark "$tid" pending --note "worker failed (exit $rc)" ;;
@@ -407,6 +493,13 @@ run_parallel() {
     sleep 1
   done
 }
+
+if [[ "$SANDBOX" == "1" ]]; then
+  ensure_worker_image || {
+    STOP_REASON="sandbox image $SANDBOX_IMAGE could not be built; see $STATE_DIR/logs/docker-build.log"
+    exit 76
+  }
+fi
 
 log "watchdog started in $ROOT on $(git -C "$ROOT" rev-parse --abbrev-ref HEAD)"
 notify "freeshift: watchdog started. $(queue summary | head -1)"

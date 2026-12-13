@@ -107,9 +107,9 @@ python3 ops/relay/queue.py validate        # check the queue
 python3 ops/relay/queue.py summary         # counts and blocked tasks
 python3 ops/relay/queue.py ready           # tasks that could start now, with their pool
 python3 ops/relay/queue.py prompt T01      # see exactly what the agent gets
-python3 ops/relay/queue.py unblock T07     # or: unblock --all
-tail -f ops/relay/state/watchdog.log       # follow the run
-ls ops/relay/state/logs/                   # one log per task attempt
+python3 ops/relay/queue.py unblock T07 [T08...] # or: unblock --all (clears failure counters and state/*.err; keeps state/partial/)
+tail -f ops/relay/state/watchdog.log            # follow the run
+ls ops/relay/state/logs/                        # one log per task attempt (verify summaries in state/<task>.err)
 bash ops/relay/publish.sh                  # push relay/* and open a draft PR
 ```
 
@@ -258,8 +258,9 @@ Run it on a VPS that holds nothing you can't lose, with a model you trust with y
 Your runner template got cut. See [docs/the-brace-bug.md](docs/the-brace-bug.md):
 two bash behaviours that freeshift avoids, and that `doctor.sh` checks for.
 
-**A task is `blocked`.** Read `state/logs/<task>-*.log`, fix the spec or the test,
-then `queue.py unblock <task>` and start the watchdog again.
+**A task is `blocked`.** Read `state/<task>.err` (root-cause error summary with context and tail) and `state/logs/<task>-*.log`, fix the spec or the test, then run `queue.py unblock <task>` (or `unblock --all`) to reset failure counters and remove `.err` files (`state/partial/` patches are preserved), and start the watchdog again.
+
+**The sandbox image was pruned or missing (`exit 125`).** `watchdog.sh` checks for `SANDBOX_IMAGE` at startup and on Docker `exit 125` mid-run, rebuilding it automatically from `Dockerfile.worker` under a shared `flock` (`state/docker-build.lock`) without spending an attempt or tripping the circuit breaker. If `docker build` fails, the run stops cleanly with exit code 76 and leaves the task `pending` (see `state/logs/docker-build.log`).
 
 **The run stopped with "circuit breaker".** Something outside the tasks is broken:
 the agent login expired, the image lacks the CLI, the model list changed.

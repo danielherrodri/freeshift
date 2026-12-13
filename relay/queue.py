@@ -13,8 +13,9 @@ Commands:
   pools                     print the model pools the tasks use
   get ID FIELD              print one task field (defaults applied)
   prompt ID                 print the full prompt sent to the agent
-  mark ID STATUS [--model M] [--commit SHA] [--note TEXT] [--attempt]
-  unblock ID|--all          move blocked tasks back to pending
+  mark ID STATUS [--model M] [--commit SHA] [--note TEXT] [--attempt] [--fail-model M]
+  unblock ID...|--all       move blocked tasks back to pending, clear failure counters & .err files
+                            (partial quota patches in state/partial/ are preserved)
   recover                   move tasks left "running" by a crash back to pending
   reset                     forget all status (asks no questions; keep a copy)
 """
@@ -86,7 +87,7 @@ def locked_status():
         status = json.loads(STATUS.read_text()) if STATUS.exists() else {}
         yield status
         tmp = STATUS.with_suffix(".tmp")
-        tmp.write_text(json.dumps(status, indent=2, sort_keys=True) + "\n")
+        tmp.write_text(json.dumps(status, indent=2, sort_keys=True) + "\n", encoding="utf-8", newline="\n")
         tmp.replace(STATUS)
     finally:
         fcntl.flock(lock, fcntl.LOCK_UN)
@@ -254,16 +255,45 @@ def cmd_mark(args) -> int:
             st["commit"] = args.commit
         if args.note is not None:
             st["note"] = args.note
+        if args.fail_model:
+            mf = st.setdefault("model_failures", {})
+            mf[args.fail_model] = mf.get(args.fail_model, 0) + 1
     return 0
 
 
+FAILURE_KEYS = ("model_failures", "failures", "failed_models", "last_model", "error_file")
+
+
+def remove_task_errors(tid: str) -> None:
+    """Remove .err files associated with tid under STATE (keeps state/partial/)."""
+    candidates = [STATE / f"{tid}.err", *STATE.glob(f"{tid}-*.err")]
+    err_dir = STATE / "errors"
+    if err_dir.is_dir():
+        candidates.extend(err_dir.glob(f"{tid}.err"))
+        candidates.extend(err_dir.glob(f"{tid}-*.err"))
+    for path in candidates:
+        if path.is_file():
+            path.unlink()
+
+
 def cmd_unblock(args) -> int:
-    if not args.all and not args.id:
-        sys.exit("give a task id or --all")
+    if args.all and args.ids:
+        sys.exit("pass task ids or --all, not both")
+    if not args.all and not args.ids:
+        sys.exit("give one or more task ids or --all")
+    tasks = tasks_by_id(load_queue())
+    if args.ids:
+        unknown = [tid for tid in args.ids if tid not in tasks]
+        if unknown:
+            sys.exit(f"unknown task(s): {' '.join(unknown)}")
+    wanted = set(args.ids)
     with locked_status() as status:
         for tid, st in status.items():
-            if st.get("status") in ("blocked", "running") and (args.all or tid == args.id):
-                st.update(status="pending", attempts=0, note="unblocked " + now())
+            if st.get("status") in ("blocked", "running") and (args.all or tid in wanted):
+                st.update(status="pending", attempts=0, updated=now(), note="unblocked " + now())
+                for key in FAILURE_KEYS:
+                    st.pop(key, None)
+                remove_task_errors(tid)
                 print("unblocked", tid)
     return 0
 
@@ -297,8 +327,8 @@ def main() -> int:
     pr = sub.add_parser("prompt"); pr.add_argument("id")
     m = sub.add_parser("mark"); m.add_argument("id"); m.add_argument("status")
     m.add_argument("--model"); m.add_argument("--commit"); m.add_argument("--note")
-    m.add_argument("--attempt", action="store_true")
-    u = sub.add_parser("unblock"); u.add_argument("id", nargs="?")
+    m.add_argument("--attempt", action="store_true"); m.add_argument("--fail-model")
+    u = sub.add_parser("unblock"); u.add_argument("ids", nargs="*")
     u.add_argument("--all", action="store_true")
     sub.add_parser("recover")
     sub.add_parser("reset")

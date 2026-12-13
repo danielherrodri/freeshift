@@ -83,6 +83,69 @@ class QueueTest(unittest.TestCase):
         self.run_q("unblock", "--all")
         self.assertIn("pending=2", self.run_q("summary").stdout)
 
+    def test_unblock_cleans_counters_and_err_files(self):
+        self.write({"defaults": {"verify_cmd": "true"}, "tasks": [
+            {"id": "T01", "title": "a", "prompt": "x"},
+            {"id": "T02", "title": "b", "prompt": "x"},
+            {"id": "T03", "title": "c", "prompt": "x"}]})
+        # Simulate real model failures and blocked states.
+        for tid in ("T01", "T02", "T03"):
+            self.run_q("mark", tid, "running", "--attempt", "--model", "m/one", "--fail-model", "m/one")
+            self.run_q("mark", tid, "running", "--attempt", "--model", "m/two", "--fail-model", "m/two")
+            self.run_q("mark", tid, "blocked", "--note", f"failed; see state/{tid}.err")
+
+        # Inject legacy counter keys and create .err files + a partial patch.
+        state_dir = self.dir / "state"
+        status_path = state_dir / "status.json"
+        st = json.loads(status_path.read_text(encoding="utf-8"))
+        st["T01"]["failures"] = {"m/one": 2}
+        st["T01"]["failed_models"] = ["m/one"]
+        status_path.write_text(json.dumps(st, indent=2) + "\n", encoding="utf-8")
+
+        (state_dir / "T01.err").write_text("err 1\n", encoding="utf-8")
+        (state_dir / "T01-merge.err").write_text("err 1 merge\n", encoding="utf-8")
+        (state_dir / "T02.err").write_text("err 2\n", encoding="utf-8")
+        (state_dir / "T03.err").write_text("err 3\n", encoding="utf-8")
+        (state_dir / "partial").mkdir(parents=True, exist_ok=True)
+        partial_patch = state_dir / "partial" / "T01-1-m_one.patch"
+        partial_patch.write_text("diff --git a/x b/x\n", encoding="utf-8")
+
+        # Unknown id and invalid combinations are rejected without modifying state.
+        self.assertNotEqual(self.run_q("unblock", "NOPE").returncode, 0)
+        self.assertNotEqual(self.run_q("unblock", "T01", "--all").returncode, 0)
+
+        # Unblock multiple specific IDs: T01 and T02 cleaned; T03 untouched; partial preserved.
+        r = self.run_q("unblock", "T01", "T02")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("unblocked T01", r.stdout)
+        self.assertIn("unblocked T02", r.stdout)
+
+        st_after = json.loads(status_path.read_text(encoding="utf-8"))
+        for tid in ("T01", "T02"):
+            self.assertEqual(st_after[tid]["status"], "pending")
+            self.assertEqual(st_after[tid]["attempts"], 0)
+            for key in ("model_failures", "failures", "failed_models", "last_model"):
+                self.assertNotIn(key, st_after[tid])
+        self.assertFalse((state_dir / "T01.err").exists())
+        self.assertFalse((state_dir / "T01-merge.err").exists())
+        self.assertFalse((state_dir / "T02.err").exists())
+        self.assertTrue(partial_patch.exists(), "state/partial patches must be preserved")
+
+        # T03 must still be blocked with its failure counters and .err intact.
+        self.assertEqual(st_after["T03"]["status"], "blocked")
+        self.assertEqual(st_after["T03"]["model_failures"], {"m/one": 1, "m/two": 1})
+        self.assertTrue((state_dir / "T03.err").exists())
+
+        # Now unblock --all clears T03 too.
+        r2 = self.run_q("unblock", "--all")
+        self.assertEqual(r2.returncode, 0, r2.stderr)
+        st_final = json.loads(status_path.read_text(encoding="utf-8"))
+        self.assertEqual(st_final["T03"]["status"], "pending")
+        self.assertEqual(st_final["T03"]["attempts"], 0)
+        self.assertNotIn("model_failures", st_final["T03"])
+        self.assertNotIn("last_model", st_final["T03"])
+        self.assertFalse((state_dir / "T03.err").exists())
+
     def test_prompt_includes_spec_and_verify(self):
         self.write({"defaults": {"verify_cmd": "make test"}, "tasks": [
             {"id": "T01", "title": "a", "spec": "SPEC-01", "prompt": "do it"}]})

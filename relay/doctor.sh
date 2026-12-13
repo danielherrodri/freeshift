@@ -19,9 +19,19 @@ echo "  bash  ${BASH_VERSION} (patsub_replacement: $(shopt -q patsub_replacement
 if [[ "$SANDBOX" == "1" ]]; then
   if ! command -v docker >/dev/null; then bad "docker is not installed (or set SANDBOX=0 at your own risk)"
   elif ! docker info >/dev/null 2>&1; then bad "cannot talk to the Docker daemon (is it running? is $(id -un) in the docker group?)"
-  elif ! docker image inspect "$SANDBOX_IMAGE" >/dev/null 2>&1; then bad "image $SANDBOX_IMAGE not built (docker build -f <relay dir>/Dockerfile.worker -t $SANDBOX_IMAGE .)"
+  elif ! docker image inspect "$SANDBOX_IMAGE" >/dev/null 2>&1; then
+    if df="$(sandbox_dockerfile)" && [[ -f "$df" ]]; then
+      bad "image $SANDBOX_IMAGE not built yet (docker build -f $df -t $SANDBOX_IMAGE . ; watchdog.sh can also auto-build it)"
+    else
+      bad "image $SANDBOX_IMAGE not built and Dockerfile.worker not found (set SANDBOX_DOCKERFILE)"
+    fi
   else
     ok "sandbox image $SANDBOX_IMAGE"
+    if df="$(sandbox_dockerfile)" && [[ -f "$df" ]]; then
+      ok "sandbox Dockerfile $df"
+    else
+      warn "Dockerfile.worker not found (mid-run auto-rebuild will not work if the image is pruned)"
+    fi
     # Start a real sandbox the way the watchdog does: mounts, uid, git, agent CLI.
     agent_bin="$(render_runner "provider/some-model" "probe" "/relay/prompt.md" 2>/dev/null | awk '{print $1}')"
     smoke="git rev-parse --verify -q HEAD >/dev/null && command -v ${agent_bin:-true} >/dev/null"
