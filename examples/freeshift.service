@@ -1,0 +1,44 @@
+# freeshift systemd unit template for 24/7 operation on a Linux VPS.
+#
+# Install:
+#   sudo cp examples/freeshift.service /etc/systemd/system/freeshift-myapp.service
+#   # Edit User, WorkingDirectory, and optional EnvironmentFile below.
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now freeshift-myapp.service
+#   journalctl -u freeshift-myapp.service -f
+#
+# Exit codes handled by RestartPreventExitStatus:
+#   0  - queue finished or time/task budget reached cleanly
+#   2  - circuit breaker (all candidate models in a pool quarantined)
+#   76 - worker Docker image missing and `docker build` failed
+#   77 - low free disk space (< RELAY_MIN_DISK_MB)
+# Unexpected crashes, OOM kills or reboots restart automatically after 30s.
+
+[Unit]
+Description=freeshift autonomous coding relay
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+# Change to the non-root user that owns the relay clone and can talk to Docker.
+User=ubuntu
+# Point to the isolated relay clone created by bootstrap.sh (NOT your main checkout).
+WorkingDirectory=/home/ubuntu/projects/myapp-relay
+
+# Keep waiting with capped exponential backoff when free-model quotas run out.
+Environment=RELAY_WAIT_QUOTA=1
+# Optional host-only env file for secrets (e.g. RELAY_TELEGRAM_TOKEN / RELAY_TELEGRAM_CHAT).
+# Keep this file outside the repository with chmod 600.
+# EnvironmentFile=-/etc/freeshift/myapp.env
+
+ExecStart=/usr/bin/env bash ops/relay/watchdog.sh
+
+Restart=on-failure
+RestartSec=30
+KillMode=control-group
+TimeoutStopSec=60
+RestartPreventExitStatus=0 2 76 77
+
+[Install]
+WantedBy=multi-user.target

@@ -21,13 +21,19 @@ and others. freeshift is deliberately smaller and stricter:
 - **Plain bash + one Python file.** No server, no database, no account. Read it in 15 minutes.
 - **Model pools with fallback.** A task that one model can't finish goes to the next one.
   Built for the free models in OpenCode, but any CLI works (Claude Code, Codex, Aider).
-- **Your tests decide.** A change is committed only if `verify_cmd` passes. Otherwise it is thrown away.
-  The tests run in the sandbox too, because the agent may have written them.
+- **Your tests decide.** A change is committed only if `verify_cmd` passes. Otherwise it is thrown away,
+  a root-cause summary is saved to `state/<task>.err`, and the next model gets that summary so it avoids
+  repeating the mistake (`RELAY_ERR_FEEDBACK=1`). Tests run in the sandbox too, because the agent may have written them.
 - **Out of quota is not a failure.** A 429 or "quota exceeded" passes the task to the next
   model without spending an attempt. If the whole pool is out, the relay waits and tries
-  again; if the quota does not come back, the task stays pending for the next run.
-- **Circuit breaker.** If models start dying in one second (a broken setup, an expired login),
-  the run stops instead of marking your whole queue as failed.
+  again — stopping with `exit 75` after `RELAY_QUOTA_MAX_WAITS`, or waiting continuously with
+  capped exponential backoff when `RELAY_WAIT_QUOTA=1`.
+- **Per-model quarantine + circuit breaker.** A single model dying in under `RELAY_MIN_RUNTIME`
+  seconds is quarantined (`state/cooldown.json`) while healthy models keep working. The global
+  circuit breaker (`exit 2`) stops the run only when every model in the pool is quarantined,
+  never marking tasks as failed.
+- **24/7 VPS guards.** Auto-rebuilds a pruned worker Docker image on startup or `exit 125` under a
+  shared `flock`, stops cleanly on low disk space (`exit 77`), and ships a ready-to-use `systemd` unit.
 - **Agents can't grade themselves.** The queue is frozen at start, the status file is hidden
   from the container, and any change to the relay folder is discarded.
 - **You merge. Always.** It works in a separate clone, on `relay/*` branches only,
@@ -107,9 +113,10 @@ python3 ops/relay/queue.py validate        # check the queue
 python3 ops/relay/queue.py summary         # counts and blocked tasks
 python3 ops/relay/queue.py ready           # tasks that could start now, with their pool
 python3 ops/relay/queue.py prompt T01      # see exactly what the agent gets
-python3 ops/relay/queue.py unblock T07     # or: unblock --all
-tail -f ops/relay/state/watchdog.log       # follow the run
-ls ops/relay/state/logs/                   # one log per task attempt
+python3 ops/relay/queue.py unblock T07 [T08...] # or: unblock --all (clears failure counters and state/*.err; keeps state/partial/)
+python3 ops/relay/queue.py reset                # backs up status.json and clears model cooldowns (state/cooldown.json)
+tail -f ops/relay/state/watchdog.log            # follow the run
+ls ops/relay/state/logs/                        # one log per task attempt (verify summaries in state/<task>.err)
 bash ops/relay/publish.sh                  # push relay/* and open a draft PR
 ```
 
@@ -122,12 +129,15 @@ Everything is in `relay.env` (git-ignored, no secrets). The important ones:
 | `RELAY_RUNNER` | `opencode run -m {model} {prompt}` | How to call your agent. `{model}`, `{prompt}`, `{prompt_file}` are shell-quoted for you. |
 | `RELAY_TASK_TIMEOUT` / `VERIFY_TIMEOUT` | 1800 / 900 s | Per attempt. |
 | `RELAY_MAX_HOURS` / `RELAY_MAX_TASKS` | 10 / 0 | Budget for one run. |
-| `RELAY_MIN_RUNTIME` / `RELAY_MAX_INFRA_FAILS` | 5 s / 3 | Circuit breaker. |
-| `RELAY_QUOTA_BACKOFF` / `RELAY_QUOTA_MAX_WAITS` | 900 s / 4 | Wait when the whole pool is out of quota, and how many waits per task before it is left pending. |
+| `RELAY_MIN_RUNTIME` / `RELAY_MODEL_FAST_FAILS` / `RELAY_MODEL_COOLDOWN` | 5 s / 2 / 1800 s | Per-model quarantine after consecutive fast failures; global circuit breaker (`exit 2`) only when every model in the pool is quarantined. |
+| `RELAY_QUOTA_BACKOFF` / `RELAY_QUOTA_MAX_WAITS` | 900 s / 4 | Wait when the whole pool is out of quota, and waits before `exit 75` (when `RELAY_WAIT_QUOTA=0`). |
+| `RELAY_WAIT_QUOTA` / `RELAY_QUOTA_MAX_BACKOFF` | 0 / 1800 s | 1 = wait continuously with capped exponential backoff (still respecting `RELAY_MAX_HOURS`). |
+| `RELAY_ERR_FEEDBACK` / `RELAY_ERR_FEEDBACK_LINES` | 1 / 40 | Append a bounded summary of `state/<task>.err` to the next model's prompt after a verify failure. |
+| `RELAY_MIN_DISK_MB` | 1024 | Minimum free MB in `state/` before starting tasks (`0` disables; stops with `exit 77`). |
 | `RELAY_QUOTA_RE` | 429, rate limit, quota... | Extended regex (case-insensitive) searched in the last `RELAY_QUOTA_TAIL` (40) lines of a failed attempt. |
 | `USE_AGY` / `AGY_SANDBOX` | 0 / 0 | 1 = Antigravity's `agy` goes first in every pool (see below). |
 | `RELAY_PARALLEL` / `RELAY_POOL_PARALLEL` | 1 / empty | Tasks at once, in total and per pool (`code=2 docs=1`). 1 = serial (see below). |
-| `SANDBOX` | 1 | 0 runs the agent on the host. Not recommended. |
+| `SANDBOX` / `SANDBOX_DOCKERFILE` | 1 / auto | `0` runs on the host (not recommended). Auto-detects `<relay>/Dockerfile.worker` or `docker/Dockerfile.worker` for startup & `exit 125` rebuilds. |
 | `SANDBOX_MOUNTS` / `SANDBOX_PASS_ENV` | empty | Agent login data and the env var **names** the agent may see. |
 | `RELAY_AUTO_PR` / `RELAY_PR_BASE` | 0 / main | Push and open a draft PR when the run ends. |
 
@@ -149,11 +159,14 @@ and its log ends with a quota message (`429`, `rate limit`, `quota exceeded`,
 1. Does not count it as a failure: no attempt is spent and the circuit breaker is not touched.
 2. Saves what the agent had written as a patch in `state/partial/`, puts the clone back
    on the last clean commit and gives the task to the next model in the pool.
-3. When every model in the pool is out of quota, waits `RELAY_QUOTA_BACKOFF` seconds and
+3. When every healthy model in the pool is out of quota, waits `RELAY_QUOTA_BACKOFF` seconds and
    tries the same task again from that clean commit.
-4. After `RELAY_QUOTA_MAX_WAITS` waits (or when the next wait would go past
-   `RELAY_MAX_HOURS`), leaves the task `pending`, not `blocked`, and stops the run with
-   exit code 75. Start the watchdog again later and it picks the task up.
+4. With `RELAY_WAIT_QUOTA=0` (default): after `RELAY_QUOTA_MAX_WAITS` waits (or when the next wait
+   would go past `RELAY_MAX_HOURS`), leaves the task `pending`, not `blocked`, and stops the run with
+   exit code `75`.
+5. With `RELAY_WAIT_QUOTA=1`: keeps waiting with capped exponential backoff (doubling from
+   `RELAY_QUOTA_BACKOFF` up to `RELAY_QUOTA_MAX_BACKOFF` seconds, in both serial and parallel modes),
+   clamping the sleep to `RELAY_MAX_HOURS` and stopping cleanly with exit code `0` if the time budget runs out.
 
 A timeout is not a quota error: that model did run, so the attempt counts.
 Some CLIs print the quota error and exit 0 without a change; that counts as out of quota too.
@@ -210,12 +223,37 @@ RELAY_POOL_PARALLEL="code=2 docs=1" # and at most this many per pool
   new task until one is back.
 - **Stopping.** The time and task budgets stop new tasks and let running ones
   finish. Ctrl+C stops every worker and its container; their tasks go back to
-  pending. Out of quota and the circuit breaker stop the run as in serial mode
-  (exit 75 and 2) once the running tasks are done.
+  pending. Out of quota (`75`), circuit breaker (`2`), failed image build (`76`),
+  and low disk space (`77`) stop the run cleanly once running tasks finish.
 
 Commits land in the order tasks finish, not in queue order. Tasks that edit the
 same lines will conflict and run again, so parallel mode pays off for tasks that
-touch different files. Each worker has its own circuit breaker.
+touch different files. Model cooldowns (`state/cooldown.json`) and worker image
+builds (`state/docker-build.lock`) are shared across all workers via `flock`.
+
+## 24/7 operation (`systemd`) and exit codes
+
+For unattended 24/7 runs on a VPS, install [examples/freeshift.service](examples/freeshift.service):
+
+```bash
+sudo cp examples/freeshift.service /etc/systemd/system/freeshift-myapp.service
+# Edit User, WorkingDirectory (your relay clone) and optional EnvironmentFile
+sudo systemctl daemon-reload
+sudo systemctl enable --now freeshift-myapp.service
+journalctl -u freeshift-myapp.service -f
+```
+
+The unit sets `RELAY_WAIT_QUOTA=1`, `Restart=on-failure`, `RestartSec=30`,
+`KillMode=control-group`, and `RestartPreventExitStatus=0 2 76 77` so crashes or
+reboots recover automatically while terminal stops never loop:
+
+| Exit code | Meaning | Task state |
+|---|---|---|
+| `0` | Queue finished or time/task budget reached | clean / `pending` |
+| `2` | Global circuit breaker (every model in the task's pool is quarantined) | `pending` |
+| `75` | Out of quota (`RELAY_WAIT_QUOTA=0`) | `pending` |
+| `76` | Worker Docker image missing and `docker build` failed | `pending` |
+| `77` | Free disk space in `state/` below `RELAY_MIN_DISK_MB` | `pending` |
 
 ## Alerts (optional)
 
@@ -235,10 +273,12 @@ passed into the container (`doctor.sh` fails if you try).
 | Agent pushes or force-pushes | The relay pushes only `relay/*`, never `--force`, never the base branch. |
 | Agent marks its own work done | Queue frozen at start; status hidden from the container; relay-folder edits discarded. |
 | Agent reads your secrets | Docker with dropped capabilities, no host env except names you list. `verify_cmd` runs in the same sandbox. |
-| A stuck agent keeps running | Every container is named and removed after its attempt; leftovers from a crash are removed at start. |
-| Bad change slips in | Kept only if `verify_cmd` passes; one commit per task, easy to revert. |
-| A broken setup burns the queue | Circuit breaker stops the run and blames no task. |
-| Quota runs out at 3 a.m. | Next model, then a wait; in the end the task stays pending, never blocked. |
+| A stuck agent keeps running | Containers run with `--init`, are named and killed with bounded timeouts after each attempt, and swept at start, exit, and between tasks. |
+| Bad change slips in | Kept only if `verify_cmd` passes; one commit per task, easy to revert. Failing verify writes a bounded root-cause summary to `state/<task>.err`. |
+| A broken model or setup burns the queue | Fast-failing models are quarantined (`state/cooldown.json`) while healthy ones continue; global circuit breaker (`exit 2`) stops only if every model in the pool is quarantined. |
+| Worker Docker image pruned mid-shift | Auto-rebuilt from `Dockerfile.worker` under a shared `flock` on startup or `exit 125`; build failure exits `76` leaving tasks `pending`. |
+| Quota runs out at 3 a.m. | Next model, then backoff wait (or continuous exponential wait with `RELAY_WAIT_QUOTA=1`); tasks stay `pending`, never `blocked`. |
+| VPS disk fills up | `RELAY_MIN_DISK_MB` stops cleanly with `exit 77` before launching new tasks, leaving them `pending`. |
 | Parallel tasks break each other | Merged one at a time; `verify_cmd` runs again after a cherry-pick; a conflict re-runs the task. |
 
 Docker is isolation, not a security boundary against a determined attacker.
@@ -258,22 +298,24 @@ Run it on a VPS that holds nothing you can't lose, with a model you trust with y
 Your runner template got cut. See [docs/the-brace-bug.md](docs/the-brace-bug.md):
 two bash behaviours that freeshift avoids, and that `doctor.sh` checks for.
 
-**A task is `blocked`.** Read `state/logs/<task>-*.log`, fix the spec or the test,
-then `queue.py unblock <task>` and start the watchdog again.
+**A task is `blocked`.** Read `state/<task>.err` (root-cause error summary with context and tail) and `state/logs/<task>-*.log`, fix the spec or the test, then run `queue.py unblock <task>` (or `unblock --all`) to reset failure counters and remove `.err` files (`state/partial/` patches are preserved), and start the watchdog again.
 
-**The run stopped with "circuit breaker".** Something outside the tasks is broken:
-the agent login expired, the image lacks the CLI, the model list changed.
-Run `doctor.sh`, then start again. No task was marked as failed.
+**The sandbox image was pruned or missing (`exit 125`).** `watchdog.sh` checks for `SANDBOX_IMAGE` at startup and on Docker `exit 125` mid-run, rebuilding it automatically from `Dockerfile.worker` under a shared `flock` (`state/docker-build.lock`) without spending an attempt or tripping the circuit breaker. If `docker build` fails, the run stops cleanly with exit code 76 and leaves the task `pending` (see `state/logs/docker-build.log`).
 
-**The run stopped with "out of quota".** Every model in a pool kept answering with a
-quota error. The task is still `pending`; start the watchdog again when the quota is
-back, or add models to that pool. What the agent had written is in `state/partial/`.
+**The run stopped with "circuit breaker" (`exit 2`).** Every candidate model in the task's pool hit consecutive fast failures (`< RELAY_MIN_RUNTIME`) and entered quarantine (`state/cooldown.json`): the agent login expired, the image lacks the CLI, or the model list changed. Run `doctor.sh`, fix the cause (or run `queue.py reset` to clear cooldowns), and start again. No task was marked as failed.
+
+**The run stopped with "out of quota" (`exit 75`).** Every model in a pool kept answering with a quota error (with `RELAY_WAIT_QUOTA=0`). The task is still `pending`; start the watchdog again when the quota is back, add models to that pool, or set `RELAY_WAIT_QUOTA=1` to keep waiting with capped exponential backoff. What the agent had written is in `state/partial/`.
+
+**Low disk space (`exit 77`).** Free space in `state/` dropped below `RELAY_MIN_DISK_MB` (default `1024` MB). The run stops cleanly leaving tasks `pending` so logs or Docker layers don't fill the VPS disk.
+
+**Running 24/7 with `systemd`.** Copy [examples/freeshift.service](examples/freeshift.service) to `/etc/systemd/system/`, set `User` and `WorkingDirectory` to your relay clone, and enable it. It sets `RELAY_WAIT_QUOTA=1` and `RestartPreventExitStatus=0 2 76 77` so crashes restart automatically while terminal stops (`0` finished, `2` all models quarantined, `76` image build failed, `77` low disk) do not loop.
 
 ## Tests
 
 ```bash
-bash tests/test_runner.sh                 # placeholder substitution
-python3 -m unittest discover -s tests     # queue logic
+bash tests/test_runner.sh                 # placeholders, quota, image guard, .err & disk guard
+bash tests/test_install.sh                # installer & --update checks
+python3 -m unittest discover -s tests     # queue logic, unblock & reset
 bash tests/e2e.sh                         # full run with a fake agent, no Docker
 bash tests/e2e-docker.sh                  # the same in Docker mode (build the worker image first)
 bash tests/e2e-parallel.sh                # parallel mode with a fake agent, no Docker

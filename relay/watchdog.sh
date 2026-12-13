@@ -37,12 +37,12 @@ if [[ -z "$WORKER_TID" ]]; then
   export RELAY_QUEUE="$STATE_DIR/run/TASKS_QUEUE.json" RELAY_SPECS_DIR="$STATE_DIR/run/specs" RELAY_STATE_DIR="$STATE_DIR"
   queue recover >/dev/null
 else
-  # Worker mode: the main watchdog already froze the queue; use its copy.
-  export RELAY_QUEUE="$STATE_DIR/run/TASKS_QUEUE.json" RELAY_SPECS_DIR="$STATE_DIR/run/specs"
+  # Worker mode: the main watchdog already froze the queue; use its copy and
+  # shared STATE_DIR so docker-build.lock and logs stay shared across workers.
+  export RELAY_QUEUE="$STATE_DIR/run/TASKS_QUEUE.json" RELAY_SPECS_DIR="$STATE_DIR/run/specs" RELAY_STATE_DIR="$STATE_DIR"
 fi
 
 START_TS="${RELAY_START_TS:-$(date +%s)}"
-INFRA_FAILS=0
 DONE_THIS_RUN=0
 STOP_REASON="queue finished"
 
@@ -108,6 +108,11 @@ touches_relay() {
 
 run_task() {
   local tid="$1" pool verify max_attempts title base prompt_host prompt_arg
+  if ! check_disk_space; then
+    queue mark "$tid" pending --note "low disk space (< ${RELAY_MIN_DISK_MB}MB free)"
+    STOP_REASON="low disk space (< ${RELAY_MIN_DISK_MB}MB free in $STATE_DIR)"
+    exit 77
+  fi
   pool="$(queue get "$tid" pool)"
   verify="$(queue get "$tid" verify_cmd)"
   title="$(queue get "$tid" title)"
@@ -121,25 +126,61 @@ run_task() {
   [[ ${#models[@]} -gt 0 ]] || die "pool '$pool' has no models in $RELAY_MODELS"
 
   prompt_host="$STATE_DIR/prompts/$tid.md"
-  queue prompt "$tid" >"$prompt_host"
   if [[ "$SANDBOX" == "1" ]]; then prompt_arg=/relay/prompt.md; else prompt_arg="$prompt_host"; fi
 
   queue mark "$tid" running
   log "== $tid ($title) pool=$pool attempts<=$max_attempts"
 
-  local attempt model inner cmd vcmd cname logf t0 elapsed rc vrc k pick try=0 quota_waits=0
+  local attempt model inner cmd vcmd cname logf vlogf errf t0 elapsed rc vrc k pick try=0 quota_waits=0 used_sandbox=0 img_rebuilt=0
+  local cur_backoff="$RELAY_QUOTA_BACKOFF" has_healthy=0 now_ts deadline remaining wait_sec ff_out ff_kind ff_a ff_b
   local -A quota_out=()   # models out of quota since the last wait
+  errf="$STATE_DIR/$tid.err"
   for ((attempt = 1; attempt <= max_attempts; attempt++)); do
-    # First model in rotation that still has quota.
+    # First healthy (non-quarantined) model in rotation that still has quota.
     model=""
+    has_healthy=0
     for ((k = 0; k < ${#models[@]}; k++)); do
       pick="${models[$(((attempt - 1 + k) % ${#models[@]}))]}"
+      if model_is_quarantined "$pick"; then continue; fi
+      has_healthy=1
       if [[ -z "${quota_out[$pick]:-}" ]] && ! quota_is_out "$pick"; then model="$pick"; break; fi
     done
+    if ((has_healthy == 0)); then
+      queue mark "$tid" pending --note "circuit breaker: all models in pool '$pool' quarantined"
+      log "$tid: circuit breaker: all models in pool '$pool' are quarantined; task left pending"
+      STOP_REASON="circuit breaker: all models in pool '$pool' quarantined; see $STATE_DIR/logs/$tid-*"
+      exit 2
+    fi
     if [[ -z "$model" ]]; then
       quota_waits=$((quota_waits + 1))
-      if ((quota_waits > RELAY_QUOTA_MAX_WAITS)) \
-        || (($(date +%s) + RELAY_QUOTA_BACKOFF - START_TS > RELAY_MAX_HOURS * 3600)); then
+      now_ts=$(date +%s)
+      deadline=$((START_TS + RELAY_MAX_HOURS * 3600))
+      remaining=$((deadline - now_ts))
+      if [[ "$RELAY_WAIT_QUOTA" == "1" ]]; then
+        if ((remaining <= 0)); then
+          queue mark "$tid" pending --note "time budget of ${RELAY_MAX_HOURS}h reached while waiting for quota"
+          log "$tid: time budget of ${RELAY_MAX_HOURS}h reached while waiting for quota; task left pending"
+          STOP_REASON="time budget of ${RELAY_MAX_HOURS}h used"
+          exit 0
+        fi
+        wait_sec="$cur_backoff"
+        ((wait_sec > RELAY_QUOTA_MAX_BACKOFF)) && wait_sec="$RELAY_QUOTA_MAX_BACKOFF"
+        ((wait_sec > remaining)) && wait_sec="$remaining"
+        log "$tid: every healthy model in pool '$pool' is out of quota; waiting ${wait_sec}s (continuous wait #$quota_waits)"
+        notify "freeshift: $tid waiting ${wait_sec}s for quota (pool $pool, continuous wait #$quota_waits)"
+        if is_parallel; then
+          for pick in "${models[@]}"; do
+            model_is_quarantined "$pick" || quota_mark "$pick" "$wait_sec"
+          done
+        fi
+        sleep "$wait_sec"
+        cur_backoff=$((cur_backoff * 2))
+        ((cur_backoff > RELAY_QUOTA_MAX_BACKOFF)) && cur_backoff="$RELAY_QUOTA_MAX_BACKOFF"
+        quota_out=()
+        ((attempt--)) || true
+        continue
+      fi
+      if ((quota_waits > RELAY_QUOTA_MAX_WAITS)) || ((remaining < RELAY_QUOTA_BACKOFF)); then
         queue mark "$tid" pending --note "out of quota in pool '$pool'; retry in the next run"
         log "$tid: every model in pool '$pool' is out of quota; task left pending"
         STOP_REASON="out of quota in pool '$pool'; $tid left pending for the next run"
@@ -153,11 +194,17 @@ run_task() {
       continue
     fi
 
+    # Rebuild the prompt cleanly each attempt and append bounded feedback from
+    # a prior verify failure on this task (if any), without touching repo files.
+    queue prompt "$tid" >"$prompt_host"
+    append_err_feedback "$errf" "$prompt_host"
+
     try=$((try + 1))
     logf="$STATE_DIR/logs/$tid-$attempt-${model//[\/:]/_}.log"
     [[ -f "$logf" ]] && logf="$STATE_DIR/logs/$tid-$attempt-${model//[\/:]/_}-$try.log"
     # A task re-run after a merge conflict must not overwrite its earlier logs.
     k=2; while [[ -f "$logf" ]]; do logf="${logf%.log}.$k.log"; k=$((k + 1)); done
+    used_sandbox=0
     if is_agy "$model" && [[ "$AGY_SANDBOX" != "1" ]]; then
       inner="$(render_attempt "$model" "$(cat "$prompt_host")" "$prompt_host")" \
         || die "RELAY_AGY_RUNNER template is broken; run doctor.sh"
@@ -168,13 +215,30 @@ run_task() {
         || die "runner template is broken; run doctor.sh"
       cname="freeshift-$$-$tid-$try"
       cmd="$(sandbox_wrap "$inner" "$prompt_host" "$cname")"
+      [[ "$SANDBOX" == "1" ]] && used_sandbox=1
     fi
 
     log "$tid attempt $attempt/$max_attempts with $model"
     t0=$(date +%s)
-    if timeout --kill-after=30 "$RELAY_TASK_TIMEOUT" bash -c "$cmd" >"$logf" 2>&1; then rc=0; else rc=$?; fi
+    if timeout --kill-after=30 "$RELAY_TASK_TIMEOUT" bash -c "$cmd" </dev/null 9>&- >"$logf" 2>&1; then rc=0; else rc=$?; fi
     sandbox_kill "$cname"   # a stubborn agent survives `timeout`; stop it before touching /work
     elapsed=$(($(date +%s) - t0))
+
+    # Missing Docker image (exit 125, e.g. pruned mid-shift): rebuild once and
+    # retry without spending an attempt or tripping the circuit breaker.
+    if [[ "$used_sandbox" == "1" ]] && is_missing_image_error "$logf" "$rc"; then
+      log "$tid: sandbox image $SANDBOX_IMAGE missing during agent run (exit 125)"
+      restore "$base"
+      if ((img_rebuilt == 0)) && ensure_worker_image; then
+        img_rebuilt=1
+        ((attempt--)) || true
+        continue
+      fi
+      queue mark "$tid" pending --note "sandbox image $SANDBOX_IMAGE missing and docker build failed"
+      STOP_REASON="sandbox image $SANDBOX_IMAGE missing and docker build failed; see $STATE_DIR/logs/docker-build.log"
+      exit 76
+    fi
+    img_rebuilt=0
 
     # Out of quota is not a failure: next model, same attempt, clean tree.
     if [[ $rc -ne 0 ]] && is_quota_error "$logf" "$rc"; then
@@ -182,32 +246,40 @@ run_task() {
       log "$tid: $model is out of quota (exit $rc); not counted as a failure"
       save_partial "$base" "$STATE_DIR/partial/$tid-$try-${model//[\/:]/_}.patch"
       restore "$base"
-      INFRA_FAILS=0   # it reached the provider: the setup works
+      model_clear_fast_fails "$model"   # it reached the provider: the setup works
       quota_out[$model]=1
       quota_mark "$model"   # parallel mode: the other workers skip it too
       ((attempt--)) || true
       continue
     fi
-    queue mark "$tid" running --attempt --model "$model"
 
-    # Circuit breaker: a model that dies in a second did not try, the setup is broken.
+    # Fast failure (< RELAY_MIN_RUNTIME): quarantine this model after
+    # RELAY_MODEL_FAST_FAILS consecutive fast failures; only trip the global
+    # circuit breaker (exit 2) when no healthy model remains in the pool.
     if [[ $rc -ne 0 && $elapsed -lt $RELAY_MIN_RUNTIME ]]; then
-      INFRA_FAILS=$((INFRA_FAILS + 1))
-      log "$tid: $model exited $rc after ${elapsed}s (infra failure $INFRA_FAILS/$RELAY_MAX_INFRA_FAILS): $(tail -n 3 "$logf" | tr '\n' ' ')"
+      ff_out="$(model_record_fast_fail "$model")"
+      read -r ff_kind ff_a ff_b <<<"$ff_out"
       restore "$base"
-      if ((INFRA_FAILS >= RELAY_MAX_INFRA_FAILS)); then
-        queue mark "$tid" pending --note "circuit breaker: setup failing, task not blamed"
-        STOP_REASON="circuit breaker after $INFRA_FAILS instant failures; see $logf"
+      if [[ "$ff_kind" == "quarantined" ]]; then
+        log "$tid: $model quarantined for ${RELAY_MODEL_COOLDOWN}s after $ff_a consecutive fast failures (exit $rc in ${elapsed}s): $(tail -n 3 "$logf" | tr '\n' ' ')"
+      else
+        log "$tid: $model exited $rc after ${elapsed}s (fast failure $ff_a/$ff_b): $(tail -n 3 "$logf" | tr '\n' ' ')"
+      fi
+      if ! pool_has_healthy_model "$pool"; then
+        queue mark "$tid" pending --note "circuit breaker: all models in pool '$pool' quarantined"
+        STOP_REASON="circuit breaker: all models in pool '$pool' quarantined; see $logf"
         exit 2
       fi
-      ((attempt--)) || true  # an infra failure does not spend the task's attempts
-      if ((${#models[@]} > 1)); then models=("${models[@]:1}" "${models[0]}"); fi
+      ((attempt--)) || true  # a fast infra failure does not spend the task's attempts
       continue
     fi
-    INFRA_FAILS=0
+    model_clear_fast_fails "$model"
+    cur_backoff="$RELAY_QUOTA_BACKOFF"
+    queue mark "$tid" running --attempt --model "$model"
 
     if [[ $rc -ne 0 ]]; then
       log "$tid: $model exited $rc after ${elapsed}s"
+      queue mark "$tid" running --fail-model "$model"
       restore "$base"; continue
     fi
 
@@ -223,21 +295,52 @@ run_task() {
         continue
       fi
       log "$tid: $model made no changes"
+      queue mark "$tid" running --fail-model "$model"
       restore "$base"; continue
     fi
     if touches_relay; then
       log "$tid: $model edited the relay folder; discarded"
+      queue mark "$tid" running --fail-model "$model"
       restore "$base"; continue
     fi
 
     # Verify runs in the sandbox too: the tests may be code the agent just wrote.
+    vlogf="$STATE_DIR/logs/$tid-verify.$$.$try.tmp"
     vcmd="$(sandbox_wrap "$verify" "" "$cname-verify")"
-    if timeout --kill-after=30 "$VERIFY_TIMEOUT" bash -c "$vcmd" >>"$logf" 2>&1; then vrc=0; else vrc=$?; fi
+    if timeout --kill-after=30 "$VERIFY_TIMEOUT" bash -c "$vcmd" </dev/null 9>&- >"$vlogf" 2>&1; then vrc=0; else vrc=$?; fi
     sandbox_kill "$cname-verify"
+    if [[ "$SANDBOX" == "1" ]] && is_missing_image_error "$vlogf" "$vrc"; then
+      cat "$vlogf" >>"$logf"
+      log "$tid: sandbox image $SANDBOX_IMAGE missing during verify (exit 125)"
+      if ((img_rebuilt == 0)) && ensure_worker_image; then
+        img_rebuilt=1
+        if timeout --kill-after=30 "$VERIFY_TIMEOUT" bash -c "$vcmd" </dev/null 9>&- >"$vlogf" 2>&1; then vrc=0; else vrc=$?; fi
+        sandbox_kill "$cname-verify"
+      else
+        rm -f "$vlogf"
+        restore "$base"
+        queue mark "$tid" pending --note "sandbox image $SANDBOX_IMAGE missing during verify and docker build failed"
+        STOP_REASON="sandbox image $SANDBOX_IMAGE missing and docker build failed; see $STATE_DIR/logs/docker-build.log"
+        exit 76
+      fi
+      if [[ "$SANDBOX" == "1" ]] && is_missing_image_error "$vlogf" "$vrc"; then
+        cat "$vlogf" >>"$logf"
+        rm -f "$vlogf"
+        restore "$base"
+        queue mark "$tid" pending --note "sandbox image $SANDBOX_IMAGE still missing after rebuild"
+        STOP_REASON="sandbox image $SANDBOX_IMAGE missing after rebuild; see $STATE_DIR/logs/docker-build.log"
+        exit 76
+      fi
+    fi
+    cat "$vlogf" >>"$logf"
     if [[ $vrc -ne 0 ]]; then
-      log "$tid: verify failed ($vrc) after $model"
+      write_verify_error "$tid" "$model" "$vrc" "$verify" "$vlogf" "$errf" "${logf#"$STATE_DIR"/}"
+      rm -f "$vlogf"
+      queue mark "$tid" running --fail-model "$model"
+      log "$tid: verify failed ($vrc) after $model (summary in state/$tid.err)"
       restore "$base"; continue
     fi
+    rm -f "$vlogf" "$errf"
 
     # Commit exactly what the agent changed (staged above). Whatever verify
     # left behind (__pycache__, coverage, build output) is thrown away.
@@ -262,7 +365,9 @@ Verified with: $verify"
     return 0
   done
 
-  queue mark "$tid" blocked --note "failed $max_attempts attempts; logs in state/logs/$tid-*"
+  local bnote="failed $max_attempts attempts; logs in state/logs/$tid-*"
+  if [[ -f "$errf" ]]; then bnote="failed $max_attempts attempts; see state/$tid.err and state/logs/$tid-*"; fi
+  queue mark "$tid" blocked --note "$bnote"
   log "$tid: blocked"
   notify "freeshift: $tid blocked after $max_attempts attempts"
 }
@@ -317,7 +422,8 @@ requeue() {
 }
 
 merge_result() {
-  local tid="$1" wdir="$STATE_DIR/workers/$1" sha wbase model before verify vcmd vrc title
+  local tid="$1" wdir="$STATE_DIR/workers/$1" sha wbase model before verify vcmd vrc title vlogf errf
+  errf="$STATE_DIR/$tid.err"
   read -r sha wbase model <"$STATE_DIR/results/$tid"
   before="$(git -C "$ROOT" rev-parse HEAD)"
   git -C "$ROOT" fetch -q "$wdir" HEAD
@@ -334,17 +440,47 @@ merge_result() {
     fi
     # It applied, but was only verified alone: check it again with the rest.
     verify="$(queue get "$tid" verify_cmd)"
+    vlogf="$STATE_DIR/logs/$tid-merge-verify.$$.tmp"
     vcmd="$(sandbox_wrap "$verify" "" "freeshift-$$-$tid-merge")"
-    if timeout --kill-after=30 "$VERIFY_TIMEOUT" bash -c "$vcmd" >>"$STATE_DIR/logs/$tid-merge.log" 2>&1; then vrc=0; else vrc=$?; fi
+    if timeout --kill-after=30 "$VERIFY_TIMEOUT" bash -c "$vcmd" </dev/null 9>&- >"$vlogf" 2>&1; then vrc=0; else vrc=$?; fi
     sandbox_kill "freeshift-$$-$tid-merge"
+    if [[ "$SANDBOX" == "1" ]] && is_missing_image_error "$vlogf" "$vrc"; then
+      cat "$vlogf" >>"$STATE_DIR/logs/$tid-merge.log"
+      log "$tid: sandbox image $SANDBOX_IMAGE missing during merge verify (exit 125)"
+      if ensure_worker_image; then
+        if timeout --kill-after=30 "$VERIFY_TIMEOUT" bash -c "$vcmd" </dev/null 9>&- >"$vlogf" 2>&1; then vrc=0; else vrc=$?; fi
+        sandbox_kill "freeshift-$$-$tid-merge"
+      else
+        rm -f "$vlogf"
+        git -C "$ROOT" reset --hard -q "$before"; git -C "$ROOT" clean -fdq
+        queue mark "$tid" pending --note "sandbox image $SANDBOX_IMAGE missing during merge verify and docker build failed"
+        PAR_RC=76
+        STOP_REASON="sandbox image $SANDBOX_IMAGE missing and docker build failed; see $STATE_DIR/logs/docker-build.log"
+        return 0
+      fi
+      if [[ "$SANDBOX" == "1" ]] && is_missing_image_error "$vlogf" "$vrc"; then
+        cat "$vlogf" >>"$STATE_DIR/logs/$tid-merge.log"
+        rm -f "$vlogf"
+        git -C "$ROOT" reset --hard -q "$before"; git -C "$ROOT" clean -fdq
+        queue mark "$tid" pending --note "sandbox image $SANDBOX_IMAGE still missing after rebuild"
+        PAR_RC=76
+        STOP_REASON="sandbox image $SANDBOX_IMAGE missing after rebuild; see $STATE_DIR/logs/docker-build.log"
+        return 0
+      fi
+    fi
+    cat "$vlogf" >>"$STATE_DIR/logs/$tid-merge.log"
     if [[ $vrc -ne 0 ]]; then
+      write_verify_error "$tid" "$model" "$vrc" "$verify" "$vlogf" "$errf" "logs/$tid-merge.log"
+      rm -f "$vlogf"
       git -C "$ROOT" reset --hard -q "$before"; git -C "$ROOT" clean -fdq
       requeue "$tid" "verify failed ($vrc) after merging on top of newer commits"
       return 0
     fi
+    rm -f "$vlogf"
     git -C "$ROOT" checkout -q -- .
     git -C "$ROOT" clean -fdq
   fi
+  rm -f "$errf"
   title="$(queue get "$tid" title)"
   queue mark "$tid" "done" --commit "$(git -C "$ROOT" rev-parse --short HEAD)" --note "ok with $model, merged"
   log "$tid: done with $model ($title), merged into $(git -C "$ROOT" rev-parse --abbrev-ref HEAD)"
@@ -363,6 +499,8 @@ reap_workers() {
     case "$rc" in
       0) if [[ -f "$STATE_DIR/results/$tid" ]]; then merge_result "$tid"; fi ;;  # else blocked
       75) PAR_RC=75; STOP_REASON="out of quota; $tid left pending for the next run" ;;
+      76) PAR_RC=76; STOP_REASON="sandbox image build failed for $tid; see $STATE_DIR/logs/docker-build.log" ;;
+      77) PAR_RC=77; STOP_REASON="low disk space (< ${RELAY_MIN_DISK_MB}MB free in $STATE_DIR)" ;;
       2) PAR_RC=2; STOP_REASON="circuit breaker in the worker for $tid; see its logs" ;;
       *) PAR_RC=1; STOP_REASON="worker for $tid failed (exit $rc); see $WATCHDOG_LOG"
          queue mark "$tid" pending --note "worker failed (exit $rc)" ;;
@@ -379,10 +517,14 @@ run_parallel() {
     reap_workers
     if [[ -z "$stopping" ]]; then
       if ((PAR_RC != 0)); then stopping=1
-      elif (($(date +%s) - START_TS > RELAY_MAX_HOURS * 3600)); then
+      elif (($(date +%s) - START_TS >= RELAY_MAX_HOURS * 3600)); then
         STOP_REASON="time budget of ${RELAY_MAX_HOURS}h used"; stopping=1
       elif ((RELAY_MAX_TASKS > 0 && DONE_THIS_RUN >= RELAY_MAX_TASKS)); then
         STOP_REASON="task budget of $RELAY_MAX_TASKS reached"; stopping=1
+      elif ! check_disk_space; then
+        PAR_RC=77
+        STOP_REASON="low disk space (< ${RELAY_MIN_DISK_MB}MB free in $STATE_DIR)"
+        stopping=1
       fi
       [[ -z "$stopping" ]] || log "no new tasks: $STOP_REASON; waiting for ${#WORKER_PID[@]} running task(s)"
     fi
@@ -391,6 +533,12 @@ run_parallel() {
       while read -r tid pool; do
         [[ -n "$tid" ]] || continue
         ready=$((ready + 1))
+        if ! pool_has_healthy_model "$pool"; then
+          PAR_RC=2
+          STOP_REASON="circuit breaker: all models in pool '$pool' are quarantined"
+          stopping=1
+          break
+        fi
         ((${#WORKER_PID[@]} < RELAY_PARALLEL)) || break
         if ((RELAY_MAX_TASKS > 0 && DONE_THIS_RUN + ${#WORKER_PID[@]} >= RELAY_MAX_TASKS)); then break; fi
         busy=0
@@ -401,12 +549,25 @@ run_parallel() {
       done < <(queue ready)
     fi
     if ((${#WORKER_PID[@]} == 0)); then
+      sandbox_cleanup   # idle between waves: safe to reap any orphan clone containers
       [[ -z "$stopping" ]] || break
       if ((ready == 0)); then STOP_REASON="no runnable tasks left"; break; fi
     fi
     sleep 1
   done
 }
+
+if ! check_disk_space; then
+  STOP_REASON="low disk space (< ${RELAY_MIN_DISK_MB}MB free in $STATE_DIR)"
+  exit 77
+fi
+
+if [[ "$SANDBOX" == "1" ]]; then
+  ensure_worker_image || {
+    STOP_REASON="sandbox image $SANDBOX_IMAGE could not be built; see $STATE_DIR/logs/docker-build.log"
+    exit 76
+  }
+fi
 
 log "watchdog started in $ROOT on $(git -C "$ROOT" rev-parse --abbrev-ref HEAD)"
 notify "freeshift: watchdog started. $(queue summary | head -1)"
@@ -422,16 +583,21 @@ if is_parallel; then
 fi
 
 while ! is_parallel; do
-  if (($(date +%s) - START_TS > RELAY_MAX_HOURS * 3600)); then
+  if (($(date +%s) - START_TS >= RELAY_MAX_HOURS * 3600)); then
     STOP_REASON="time budget of ${RELAY_MAX_HOURS}h used"; break
   fi
   if ((RELAY_MAX_TASKS > 0 && DONE_THIS_RUN >= RELAY_MAX_TASKS)); then
     STOP_REASON="task budget of $RELAY_MAX_TASKS reached"; break
   fi
+  if ! check_disk_space; then
+    STOP_REASON="low disk space (< ${RELAY_MIN_DISK_MB}MB free in $STATE_DIR)"
+    exit 77
+  fi
   if ! TID="$(queue next)"; then
     STOP_REASON="no runnable tasks left"; break
   fi
   run_task "$TID"   # called bare so errexit stays on inside it
+  sandbox_cleanup   # periodic sweep of clone containers between tasks
   sleep "$RELAY_SLEEP"
 done
 

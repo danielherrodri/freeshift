@@ -19,9 +19,19 @@ echo "  bash  ${BASH_VERSION} (patsub_replacement: $(shopt -q patsub_replacement
 if [[ "$SANDBOX" == "1" ]]; then
   if ! command -v docker >/dev/null; then bad "docker is not installed (or set SANDBOX=0 at your own risk)"
   elif ! docker info >/dev/null 2>&1; then bad "cannot talk to the Docker daemon (is it running? is $(id -un) in the docker group?)"
-  elif ! docker image inspect "$SANDBOX_IMAGE" >/dev/null 2>&1; then bad "image $SANDBOX_IMAGE not built (docker build -f <relay dir>/Dockerfile.worker -t $SANDBOX_IMAGE .)"
+  elif ! docker image inspect "$SANDBOX_IMAGE" >/dev/null 2>&1; then
+    if df="$(sandbox_dockerfile)" && [[ -f "$df" ]]; then
+      bad "image $SANDBOX_IMAGE not built yet (docker build -f $df -t $SANDBOX_IMAGE . ; watchdog.sh can also auto-build it)"
+    else
+      bad "image $SANDBOX_IMAGE not built and Dockerfile.worker not found (set SANDBOX_DOCKERFILE)"
+    fi
   else
     ok "sandbox image $SANDBOX_IMAGE"
+    if df="$(sandbox_dockerfile)" && [[ -f "$df" ]]; then
+      ok "sandbox Dockerfile $df"
+    else
+      warn "Dockerfile.worker not found (mid-run auto-rebuild will not work if the image is pruned)"
+    fi
     # Start a real sandbox the way the watchdog does: mounts, uid, git, agent CLI.
     agent_bin="$(render_runner "provider/some-model" "probe" "/relay/prompt.md" 2>/dev/null | awk '{print $1}')"
     smoke="git rev-parse --verify -q HEAD >/dev/null && command -v ${agent_bin:-true} >/dev/null"
@@ -96,6 +106,23 @@ else
 fi
 
 if [[ -f "$MARKER_FILE" ]]; then ok "this is a relay clone"; else warn "not a relay clone yet (bootstrap.sh makes one)"; fi
+
+if ! [[ "$RELAY_MIN_DISK_MB" =~ ^[0-9]+$ ]]; then
+  bad "RELAY_MIN_DISK_MB must be a non-negative integer (got '$RELAY_MIN_DISK_MB')"
+elif ((RELAY_MIN_DISK_MB == 0)); then
+  warn "disk space guard off (RELAY_MIN_DISK_MB=0)"
+else
+  avail_mb="$(available_disk_mb "$STATE_DIR")"
+  if [[ "$avail_mb" =~ ^[0-9]+$ ]]; then
+    if ((avail_mb < RELAY_MIN_DISK_MB)); then
+      bad "low disk space in $STATE_DIR: ${avail_mb}MB free < ${RELAY_MIN_DISK_MB}MB (RELAY_MIN_DISK_MB)"
+    else
+      ok "disk space: ${avail_mb}MB free (>= ${RELAY_MIN_DISK_MB}MB)"
+    fi
+  else
+    warn "could not read free disk space for $STATE_DIR"
+  fi
+fi
 
 if [[ -n "${RELAY_TELEGRAM_TOKEN:-}" && -n "${RELAY_TELEGRAM_CHAT:-}" ]]; then ok "telegram alerts on"; else warn "telegram alerts off (optional)"; fi
 for name in $SANDBOX_PASS_ENV; do
