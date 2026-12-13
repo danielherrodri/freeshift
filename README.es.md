@@ -1,6 +1,8 @@
 # freeshift
 
 [![ci](https://github.com/danielherrodri/freeshift/actions/workflows/ci.yml/badge.svg)](https://github.com/danielherrodri/freeshift/actions/workflows/ci.yml)
+[![release](https://img.shields.io/github/v/release/danielherrodri/freeshift)](https://github.com/danielherrodri/freeshift/releases/latest)
+[![ghcr.io](https://img.shields.io/badge/ghcr.io-freeshift--worker-2496ed?logo=docker&logoColor=white)](https://github.com/danielherrodri/freeshift/pkgs/container/freeshift-worker)
 [![licencia: MIT](https://img.shields.io/badge/licencia-MIT-blue.svg)](LICENSE)
 
 **Un turno nocturno para agentes de código.** Escribes una cola de tareas
@@ -74,13 +76,26 @@ tmux new -s miapp-relay
 bash ops/relay/watchdog.sh                         # Ctrl+B y luego D para salir sin detenerlo
 ```
 
-Opciones del instalador: `| bash -s -- --version v0.1.0` fija una versión, `--update`
+Opciones del instalador: `| bash -s -- --version v0.2.0` fija una versión, `--update`
 actualiza el código después y conserva tu configuración, cola y specs, y `--dir` elige
 otra carpeta. Sin curl: `git clone https://github.com/danielherrodri/freeshift` y corre
 `bash ../freeshift/install.sh` (o donde lo hayas clonado) desde tu proyecto.
 
 Mira los primeros 30 segundos. Si la primera tarea sigue corriendo después del
 primer segundo, el agente está trabajando de verdad. Ya puedes cerrar SSH.
+
+Así luce `tail -f ops/relay/state/watchdog.log` cuando un modelo recibe 429,
+rota sin gastar intento, pasa `verify_cmd` y deja el commit en `relay/v1`:
+
+```text
+2026-12-13T03:00:01Z watchdog started in /home/ubuntu/proyectos/miapp-relay on relay/v1
+2026-12-13T03:00:02Z == T01 (Add a health check endpoint) pool=code attempts<=3
+2026-12-13T03:00:02Z T01 attempt 1/3 with opencode/big-pickle
+2026-12-13T03:00:08Z T01: opencode/big-pickle is out of quota (exit 1); not counted as a failure
+2026-12-13T03:00:09Z T01 attempt 1/3 with opencode/second-model
+2026-12-13T03:02:41Z T01: done with opencode/second-model
+2026-12-13T03:02:46Z watchdog stopped (no runnable tasks left). pending=1 running=0 done=1 blocked=0 skipped=0
+```
 
 ## La cola
 

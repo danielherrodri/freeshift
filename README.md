@@ -1,6 +1,8 @@
 # freeshift
 
 [![ci](https://github.com/danielherrodri/freeshift/actions/workflows/ci.yml/badge.svg)](https://github.com/danielherrodri/freeshift/actions/workflows/ci.yml)
+[![release](https://img.shields.io/github/v/release/danielherrodri/freeshift)](https://github.com/danielherrodri/freeshift/releases/latest)
+[![ghcr.io](https://img.shields.io/badge/ghcr.io-freeshift--worker-2496ed?logo=docker&logoColor=white)](https://github.com/danielherrodri/freeshift/pkgs/container/freeshift-worker)
 [![license: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 **A night shift for coding agents.** Write a queue of small, specified tasks.
@@ -71,13 +73,26 @@ tmux new -s myapp-relay
 bash ops/relay/watchdog.sh                         # Ctrl+B, then D to detach
 ```
 
-Installer options: `| bash -s -- --version v0.1.0` pins a release, `--update` refreshes
+Installer options: `| bash -s -- --version v0.2.0` pins a release, `--update` refreshes
 the code later and keeps your config, queue and specs, `--dir` picks another folder.
 Without curl: `git clone https://github.com/danielherrodri/freeshift` and run
 `bash ../freeshift/install.sh` (or wherever you cloned it) from your project.
 
 Watch the first 30 seconds. When the first task keeps running past the first
 second, the agent is really working. You can close SSH.
+
+What `tail -f ops/relay/state/watchdog.log` looks like when a model hits a 429,
+rotates without spending an attempt, passes `verify_cmd`, and commits on `relay/v1`:
+
+```text
+2026-12-13T03:00:01Z watchdog started in /home/ubuntu/projects/myapp-relay on relay/v1
+2026-12-13T03:00:02Z == T01 (Add a health check endpoint) pool=code attempts<=3
+2026-12-13T03:00:02Z T01 attempt 1/3 with opencode/big-pickle
+2026-12-13T03:00:08Z T01: opencode/big-pickle is out of quota (exit 1); not counted as a failure
+2026-12-13T03:00:09Z T01 attempt 1/3 with opencode/second-model
+2026-12-13T03:02:41Z T01: done with opencode/second-model
+2026-12-13T03:02:46Z watchdog stopped (no runnable tasks left). pending=1 running=0 done=1 blocked=0 skipped=0
+```
 
 ## The queue
 

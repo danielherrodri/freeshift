@@ -1,0 +1,122 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="640" viewBox="0 0 1280 640" role="img" aria-labelledby="title desc">
+  <title id="title">freeshift — A night shift for coding agents</title>
+  <desc id="desc">Social preview card for freeshift, a 24/7 Bash and Python VPS task relay for coding agents with Docker sandboxes, quota rotation, test-gated commits, and draft PRs.</desc>
+
+  <defs>
+    <radialGradient id="termGlow" cx="74%" cy="50%" r="48%" fx="74%" fy="50%">
+      <stop offset="0%" stop-color="#151E32" stop-opacity="1"/>
+      <stop offset="68%" stop-color="#0E1525" stop-opacity="0.72"/>
+      <stop offset="100%" stop-color="#090D16" stop-opacity="0"/>
+    </radialGradient>
+
+    <radialGradient id="accentBloom" cx="84%" cy="22%" r="36%">
+      <stop offset="0%" stop-color="#818CF8" stop-opacity="0.09"/>
+      <stop offset="100%" stop-color="#090D16" stop-opacity="0"/>
+    </radialGradient>
+
+    <filter id="termShadow" x="-8%" y="-8%" width="116%" height="122%">
+      <feDropShadow dx="0" dy="18" stdDeviation="24" flood-color="#020617" flood-opacity="0.7"/>
+    </filter>
+
+    <clipPath id="termClip">
+      <rect x="624" y="92" width="592" height="456" rx="12"/>
+    </clipPath>
+
+    <style>
+      .sans { font-family: 'Inter', 'Segoe UI', system-ui, -apple-system, sans-serif; }
+      .mono { font-family: 'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+    </style>
+  </defs>
+
+  <!-- Base nocturnal canvas -->
+  <rect width="1280" height="640" fill="#090D16"/>
+  <rect width="1280" height="640" fill="url(#termGlow)"/>
+  <rect width="1280" height="640" fill="url(#accentBloom)"/>
+
+  <!-- Left column (safe zone x >= 64, width <= 524) -->
+  <g>
+    <!-- Top status indicator -->
+    <circle cx="72" cy="142" r="9" fill="#34D399" opacity="0.2"/>
+    <circle cx="72" cy="142" r="4.5" fill="#34D399"/>
+    <text class="mono" x="92" y="148" font-size="18" fill="#94A3B8">
+      <tspan fill="#F8FAFC" font-weight="600">freeshift</tspan> · 24/7 VPS relay
+    </text>
+
+    <!-- Headline -->
+    <text class="sans" x="64" y="236" font-size="54" font-weight="700" fill="#F8FAFC" letter-spacing="-1.2">A night shift for</text>
+    <text class="sans" x="64" y="300" font-size="54" font-weight="700" fill="#F8FAFC" letter-spacing="-1.2">coding agents.</text>
+
+    <!-- Subtitle -->
+    <text class="sans" x="64" y="364" font-size="22" font-weight="400" fill="#94A3B8">Queue tasks at night.</text>
+    <text class="sans" x="64" y="398" font-size="22" font-weight="400" fill="#94A3B8">Merge passing commits in the morning.</text>
+
+    <!-- Feature pills -->
+    <g transform="translate(64, 466)">
+      <rect x="0" y="0" width="144" height="42" rx="9" fill="#0F172A" stroke="#1E293B" stroke-width="1.2"/>
+      <text class="mono" x="72" y="26" font-size="14" font-weight="500" fill="#E2E8F0" text-anchor="middle">Bash + Python</text>
+
+      <rect x="156" y="0" width="154" height="42" rx="9" fill="#0F172A" stroke="#1E293B" stroke-width="1.2"/>
+      <text class="mono" x="233" y="26" font-size="14" font-weight="500" fill="#E2E8F0" text-anchor="middle">Docker Sandbox</text>
+
+      <rect x="322" y="0" width="186" height="42" rx="9" fill="#0F172A" stroke="#1E293B" stroke-width="1.2"/>
+      <text class="mono" x="415" y="26" font-size="14" font-weight="500" fill="#E2E8F0" text-anchor="middle">Test-Gated Commits</text>
+    </g>
+  </g>
+
+  <!-- Right column: Terminal window (safe zone x <= 1216, y in [92, 548]) -->
+  <g filter="url(#termShadow)">
+    <rect x="624" y="92" width="592" height="456" rx="12" fill="#0F172A" stroke="#1E293B" stroke-width="1.5"/>
+  </g>
+
+  <g clip-path="url(#termClip)">
+    <!-- Terminal title bar -->
+    <rect x="624" y="92" width="592" height="46" fill="#131C31"/>
+    <line x1="624" y1="138" x2="1216" y2="138" stroke="#1E293B" stroke-width="1"/>
+    <circle cx="648" cy="115" r="5" fill="#334155"/>
+    <circle cx="666" cy="115" r="5" fill="#334155"/>
+    <circle cx="684" cy="115" r="5" fill="#334155"/>
+    <text class="mono" x="920" y="120" font-size="14" fill="#94A3B8" text-anchor="middle">ops/relay/state/watchdog.log</text>
+
+    <!-- Line 1: tail command -->
+    <text class="mono" x="650" y="192" font-size="19">
+      <tspan fill="#34D399" font-weight="700">$</tspan>
+      <tspan fill="#E2E8F0"> tail -f </tspan>
+      <tspan fill="#94A3B8">ops/relay/state/watchdog.log</tspan>
+    </text>
+    <line x1="650" y1="216" x2="1190" y2="216" stroke="#1E293B" stroke-width="1" stroke-dasharray="4 4"/>
+
+    <!-- Line 2: T02 hits 429, rotates model without spending an attempt -->
+    <text class="mono" x="650" y="268" font-size="19">
+      <tspan fill="#64748B">03:04 </tspan>
+      <tspan fill="#F8FAFC" font-weight="600">T02 </tspan>
+      <tspan fill="#FBBF24" font-weight="600">429 quota</tspan>
+      <tspan fill="#CBD5E1"> → rotate (0 spent)</tspan>
+    </text>
+
+    <!-- Line 3: next model passes verify_cmd -->
+    <text class="mono" x="650" y="334" font-size="19">
+      <tspan fill="#64748B">03:06 </tspan>
+      <tspan fill="#F8FAFC" font-weight="600">T02 </tspan>
+      <tspan fill="#CBD5E1">verify_cmd </tspan>
+      <tspan fill="#34D399" font-weight="700">PASS</tspan>
+      <tspan fill="#64748B"> (model-2)</tspan>
+    </text>
+
+    <!-- Line 4: clean commit lands on relay/v1 -->
+    <text class="mono" x="650" y="400" font-size="19">
+      <tspan fill="#64748B">03:06 </tspan>
+      <tspan fill="#F8FAFC" font-weight="600">T02 </tspan>
+      <tspan fill="#34D399" font-weight="700">✓ </tspan>
+      <tspan fill="#CBD5E1">committed → </tspan>
+      <tspan fill="#818CF8" font-weight="600">relay/v1</tspan>
+    </text>
+
+    <!-- Line 5: final summary / draft PR ready -->
+    <rect x="646" y="446" width="548" height="62" rx="8" fill="#131E34" stroke="#1E293B" stroke-width="1"/>
+    <text class="mono" x="668" y="484" font-size="19">
+      <tspan fill="#34D399" font-weight="700">done=6</tspan>
+      <tspan fill="#94A3B8"> blocked=0 · </tspan>
+      <tspan fill="#818CF8" font-weight="600">draft PR ready</tspan>
+    </text>
+  </g>
+</svg>
