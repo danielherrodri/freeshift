@@ -11,6 +11,9 @@
 #   fake/quota0   says "rate limit reached" and exits 0 without a change
 #   fake/quota-once  out of quota the first time per task, then like fake/good
 #                 (remembers in $FAKE_MARKS, outside the repo)
+#   fake/par      parallel-mode tasks (P*, D*, Q*, S*): writes one file per task,
+#                 takes FAKE_SLEEP_<task> seconds (default 2) and records
+#                 "task start end" in $FAKE_MARKS/intervals to check overlap
 set -euo pipefail
 model="$1"; prompt_file="$2"
 task="$(head -1 "$prompt_file" | sed -E 's/^# Task ([A-Za-z0-9_-]+):.*/\1/')"
@@ -30,6 +33,20 @@ case "$model" in
       echo "RESOURCE_EXHAUSTED: You exceeded your current quota" >&2; exit 1
     fi
     model=fake/good ;;
+  fake/par)
+    mkdir -p "$FAKE_MARKS"
+    t0="$(date +%s.%N)"
+    var="FAKE_SLEEP_$task"; sleep "${!var:-2}"
+    case "$task" in
+      P04|P05) echo "$task" > shared.txt ;;                       # same line: they conflict
+      P01)     echo A > a.txt ;;
+      P03)     { cat a.txt; echo C; } > c.txt ;;                  # needs P01's a.txt
+      P06)     echo F > f.txt ;;
+      P07)     touch stop.txt ;;
+      *)       echo "$task" > "$task.txt" ;;
+    esac
+    echo "$task $t0 $(date +%s.%N)" >> "$FAKE_MARKS/intervals"
+    exit 0 ;;
 esac
 
 sleep 1  # a real agent takes longer than RELAY_MIN_RUNTIME

@@ -106,6 +106,7 @@ Ganan las tareas chicas: una especificación de menos de 80 líneas y un solo co
 ```bash
 python3 ops/relay/queue.py validate        # revisa la cola
 python3 ops/relay/queue.py summary         # conteos y tareas bloqueadas
+python3 ops/relay/queue.py ready           # tareas que podrían arrancar ya, con su grupo
 python3 ops/relay/queue.py prompt T01      # ve exactamente lo que recibe el agente
 python3 ops/relay/queue.py unblock T07     # o: unblock --all
 tail -f ops/relay/state/watchdog.log       # sigue la corrida
@@ -126,6 +127,7 @@ Todo va en `relay.env` (ignorado por git, sin secretos). Lo importante:
 | `RELAY_QUOTA_BACKOFF` / `RELAY_QUOTA_MAX_WAITS` | 900 s / 4 | Espera cuando todo el grupo está sin cuota, y cuántas esperas por tarea antes de dejarla pendiente. |
 | `RELAY_QUOTA_RE` | 429, rate limit, quota... | Expresión regular extendida (sin distinguir mayúsculas) que se busca en las últimas `RELAY_QUOTA_TAIL` (40) líneas de un intento fallido. |
 | `USE_AGY` / `AGY_SANDBOX` | 0 / 0 | 1 = `agy` de Antigravity va primero en cada grupo (ver abajo). |
+| `RELAY_PARALLEL` / `RELAY_POOL_PARALLEL` | 1 / vacío | Tareas a la vez, en total y por grupo (`code=2 docs=1`). 1 = en serie (ver abajo). |
 | `SANDBOX` | 1 | 0 corre el agente directo en el servidor. No recomendado. |
 | `SANDBOX_MOUNTS` / `SANDBOX_PASS_ENV` | vacío | La sesión del agente y los **nombres** de variables de entorno que puede ver. |
 | `RELAY_AUTO_PR` / `RELAY_PR_BASE` | 0 / main | Sube la rama y abre un PR en borrador al terminar. |
@@ -180,6 +182,42 @@ clon del relevo, con los permisos de tu usuario (`AGY_SANDBOX=0`): la misma conf
 `SANDBOX=0`. `verify_cmd` sigue corriendo en el sandbox. Si construyes una imagen con agy y
 montas su sesión, pon `AGY_SANDBOX=1`. `doctor.sh` revisa las líneas de agy, la plantilla y el binario.
 
+## Modo en paralelo (opcional)
+
+Por omisión freeshift corre una tarea a la vez. Para correr al mismo tiempo
+tareas independientes, en `relay.env`:
+
+```bash
+RELAY_PARALLEL=3                    # como máximo 3 tareas a la vez
+RELAY_POOL_PARALLEL="code=2 docs=1" # y como máximo estas por grupo
+```
+
+- **Solo arrancan las tareas listas.** Una tarea arranca cuando todo su `depends_on`
+  está terminado *y unido*, así que siempre ve el código del que depende.
+- **Un clon por tarea.** Cada tarea corre en su propio clon local desechable en
+  `state/workers/`, con su propio contenedor y los mismos intentos, cambio de modelo
+  y `verify_cmd` que en serie. Tu clon del relay solo lo toca la unión.
+- **Una unión a la vez.** El watchdog une cada commit verificado a `relay/*` en el
+  orden en que terminan. Si no entró nada mientras tanto, es un avance directo
+  (fast-forward); si no, hace cherry-pick y vuelve a correr `verify_cmd` encima de lo
+  que ya entró, para que no lleguen a la rama dos cambios que solo pasan por separado.
+- **Un conflicto repite la tarea.** Un conflicto al unir, o un `verify_cmd` que falla
+  después de unir, regresa la tarea a pendiente para correrla otra vez sobre los
+  commits nuevos. Tras `RELAY_MERGE_RETRIES` repeticiones (1 por omisión) queda bloqueada.
+- **La cuota es compartida.** Los modelos de un grupo comparten una cuota; deja el tope
+  de cada grupo igual o menor que su número de modelos (`doctor.sh` avisa si no). Un
+  modelo que un worker encuentra sin cuota lo saltan los demás durante
+  `RELAY_QUOTA_BACKOFF` segundos; un grupo con todos sus modelos en espera no arranca
+  tareas nuevas hasta que vuelva uno.
+- **Detenerlo.** Los límites de tiempo y de tareas dejan de arrancar tareas y esperan
+  a las que corren. Ctrl+C detiene cada worker y su contenedor; sus tareas vuelven a
+  pendiente. Sin cuota y el cortacircuitos detienen la corrida como en serie
+  (salida 75 y 2) cuando terminan las tareas en curso.
+
+Los commits entran en el orden en que terminan las tareas, no en el de la cola. Las
+tareas que editan las mismas líneas chocan y se repiten, así que el modo en paralelo
+rinde con tareas que tocan archivos distintos. Cada worker tiene su propio cortacircuitos.
+
 ## Alertas por Telegram (opcional)
 
 ```bash
@@ -202,6 +240,7 @@ contenedor (`doctor.sh` falla si lo intentas).
 | Se cuela un cambio malo | Solo se guarda si pasa `verify_cmd`; un commit por tarea, fácil de revertir. |
 | Una configuración rota quema la cola | El cortacircuitos detiene la corrida y no culpa a ninguna tarea. |
 | Se acaba la cuota a las 3 a. m. | Siguiente modelo, luego una espera; al final la tarea queda pendiente, nunca bloqueada. |
+| Tareas en paralelo se rompen entre sí | Se unen de una en una; `verify_cmd` vuelve a correr tras un cherry-pick; un conflicto repite la tarea. |
 
 Docker aísla, pero no es una barrera de seguridad contra un atacante decidido.
 Úsalo en un VPS que no tenga nada que no puedas perder, con un modelo al que le
@@ -211,7 +250,8 @@ confíes tu código.
 
 - No hay tope de archivos que una tarea puede cambiar ni presupuesto de tokens o costo:
   los únicos límites son de tiempo (`RELAY_MAX_HOURS`, los timeouts) y de número de tareas.
-- Una cola, un clon y una tarea a la vez. No hay agentes en paralelo.
+- Una cola y un clon del relay. Varias tareas a la vez solo con `RELAY_PARALLEL`
+  (apagado por omisión), y comparten la cuota de cada grupo.
 - Tu `verify_cmd` es el único juez. Una prueba débil deja pasar un cambio débil.
 
 ## Problemas comunes
@@ -239,6 +279,7 @@ bash tests/test_runner.sh                 # sustitución de los marcadores
 python3 -m unittest discover -s tests     # lógica de la cola
 bash tests/e2e.sh                         # corrida completa con un agente falso, sin Docker
 bash tests/e2e-docker.sh                  # lo mismo en modo Docker (construye antes la imagen)
+bash tests/e2e-parallel.sh                # modo en paralelo con un agente falso, sin Docker
 ```
 
 ## Licencia

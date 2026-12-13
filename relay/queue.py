@@ -9,6 +9,7 @@ Commands:
   validate                  check ids, specs, dependencies and cycles
   summary                   counts per status, plus blocked tasks
   next                      print the next runnable task id (exit 3 if none)
+  ready                     print every runnable task as "ID POOL", in queue order
   pools                     print the model pools the tasks use
   get ID FIELD              print one task field (defaults applied)
   prompt ID                 print the full prompt sent to the agent
@@ -181,6 +182,24 @@ def next_task(tasks: dict, status: dict) -> str | None:
     return None
 
 
+def ready_tasks(tasks: dict, status: dict) -> list[str]:
+    """Every pending, non-host task whose dependencies are all done or skipped."""
+    out = []
+    for tid, t in tasks.items():
+        if t["host"] or state_of(status, tid) != "pending":
+            continue
+        if all(state_of(status, d) in ("done", "skipped") for d in t["depends_on"]):
+            out.append(tid)
+    return out
+
+
+def cmd_ready(_args) -> int:
+    tasks = tasks_by_id(load_queue())
+    for tid in ready_tasks(tasks, read_status()):
+        print(tid, tasks[tid]["pool"])
+    return 0
+
+
 def cmd_next(_args) -> int:
     tid = next_task(tasks_by_id(load_queue()), read_status())
     if tid is None:
@@ -272,6 +291,7 @@ def main() -> int:
     sub.add_parser("validate")
     sub.add_parser("summary")
     sub.add_parser("next")
+    sub.add_parser("ready")
     sub.add_parser("pools")
     g = sub.add_parser("get"); g.add_argument("id"); g.add_argument("field")
     pr = sub.add_parser("prompt"); pr.add_argument("id")

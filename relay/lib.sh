@@ -65,6 +65,14 @@ _default_agy_runner='agy -p {prompt} --model {model} --dangerously-skip-permissi
 RELAY_AGY_RUNNER="${RELAY_AGY_RUNNER:-$_default_agy_runner}"
 AGY_SANDBOX="${AGY_SANDBOX:-0}"                        # 1 = run agy in the sandbox (your image must have it)
 
+# Parallel mode, optional and off by default. RELAY_PARALLEL=1 is the classic
+# one-task-at-a-time relay. With N > 1 the watchdog runs up to N independent
+# tasks at once, each in its own throwaway clone under state/workers/, and
+# merges each verified commit into the relay branch one at a time.
+RELAY_PARALLEL="${RELAY_PARALLEL:-1}"                  # max tasks running at once
+RELAY_POOL_PARALLEL="${RELAY_POOL_PARALLEL:-}"         # per-pool caps: "code=2 docs=1"
+RELAY_MERGE_RETRIES="${RELAY_MERGE_RETRIES:-1}"        # re-runs after a merge conflict
+
 mkdir -p "$STATE_DIR/logs" "$STATE_DIR/prompts"
 WATCHDOG_LOG="$STATE_DIR/watchdog.log"
 
@@ -80,7 +88,13 @@ queue() { python3 "$RELAY_DIR/queue.py" "$@"; }
 
 notify() { "$RELAY_DIR/notify.sh" "$@" || true; }
 
-repo_root() { git -C "$RELAY_DIR" rev-parse --show-toplevel; }
+# The relay clone made by bootstrap.sh (the one holding this relay folder).
+clone_root() { git -C "$RELAY_DIR" rev-parse --show-toplevel; }
+
+# Where the agent works: the relay clone, or a worker's own clone in parallel mode.
+repo_root() {
+  if [[ -n "${RELAY_WORK_ROOT:-}" ]]; then printf '%s\n' "$RELAY_WORK_ROOT"; else clone_root; fi
+}
 
 # ---------------------------------------------------------------------------
 # render_runner MODEL PROMPT PROMPT_FILE
@@ -151,20 +165,63 @@ is_quota_error() {
   tail -n "$RELAY_QUOTA_TAIL" "$logf" | grep -Eiq -- "$RELAY_QUOTA_RE"
 }
 
+# --- Parallel mode helpers ---------------------------------------------------
+is_parallel() { [[ "$RELAY_PARALLEL" != "1" ]]; }
+
+# pool_cap POOL -> how many tasks of that pool may run at once.
+pool_cap() {
+  local item
+  for item in $RELAY_POOL_PARALLEL; do
+    if [[ "${item%%=*}" == "$1" ]]; then printf '%s\n' "${item#*=}"; return; fi
+  done
+  printf '%s\n' "$RELAY_PARALLEL"
+}
+
+# Out-of-quota marks shared by every worker of a run, one file per model that
+# holds the epoch second until which the model is skipped. Serial mode keeps
+# its marks in memory, as before, and never touches these files.
+_quota_file() { printf '%s/quota/%s\n' "$STATE_DIR" "${1//[^A-Za-z0-9._-]/_}"; }
+
+quota_mark() {
+  is_parallel || return 0
+  mkdir -p "$STATE_DIR/quota"
+  printf '%s\n' "$(($(date +%s) + RELAY_QUOTA_BACKOFF))" >"$(_quota_file "$1")"
+}
+
+quota_is_out() {
+  is_parallel || return 1
+  local f until
+  f="$(_quota_file "$1")"
+  [[ -f "$f" ]] || return 1
+  until="$(cat "$f" 2>/dev/null || echo 0)"
+  [[ "$until" =~ ^[0-9]+$ ]] && ((until > $(date +%s)))
+}
+
+# pool_has_quota POOL -> 0 when at least one of its models is not marked out.
+pool_has_quota() {
+  local m
+  while read -r m; do
+    [[ -n "$m" ]] || continue
+    quota_is_out "$m" || return 0
+  done < <(models_for "$1")
+  return 1
+}
+
 # Refuse to run anywhere except a clone made by bootstrap.sh on a relay/* branch.
 guard_clone() {
   [[ -f "$MARKER_FILE" ]] || die "not a relay clone (run bootstrap.sh first; never run in your main checkout)"
   local branch
-  branch="$(git -C "$(repo_root)" rev-parse --abbrev-ref HEAD)"
+  branch="$(git -C "$(clone_root)" rev-parse --abbrev-ref HEAD)"
   [[ "$branch" == "$RELAY_BRANCH_PREFIX"* ]] || die "branch '$branch' is not ${RELAY_BRANCH_PREFIX}*"
-  if [[ -n "$(git -C "$(repo_root)" status --porcelain)" ]]; then
+  if [[ -n "$(git -C "$(clone_root)" status --porcelain)" ]]; then
     die "working tree is not clean; commit or stash before starting"
   fi
 }
 
-# Label shared by every container this clone starts, so leftovers can be found.
+# Label shared by every container this clone (and its parallel workers) starts,
+# so leftovers can be found.
 sandbox_label() {
-  printf 'freeshift.clone=%s' "$(printf '%s' "$(repo_root)" | cksum | cut -d' ' -f1)"
+  printf 'freeshift.clone=%s' "$(printf '%s' "$(clone_root)" | cksum | cut -d' ' -f1)"
 }
 
 # Remove one named container. `timeout` only kills the docker CLI; an agent

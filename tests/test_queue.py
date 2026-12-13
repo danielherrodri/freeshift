@@ -61,6 +61,18 @@ class QueueTest(unittest.TestCase):
         self.run_q("mark", "H1", "done")
         self.assertEqual(self.run_q("next").stdout.strip(), "T01")
 
+    def test_ready_lists_every_runnable_task_with_its_pool(self):
+        self.write({"defaults": {"verify_cmd": "true"}, "tasks": [
+            {"id": "T01", "title": "a", "prompt": "x"},
+            {"id": "T02", "title": "b", "prompt": "x", "pool": "docs"},
+            {"id": "T03", "title": "c", "prompt": "x", "depends_on": ["T01"]},
+            {"id": "H1", "title": "host", "prompt": "x", "host": True}]})
+        self.assertEqual(self.run_q("ready").stdout.split("\n")[:2], ["T01 code", "T02 docs"])
+        self.run_q("mark", "T01", "running")
+        self.assertEqual(self.run_q("ready").stdout.strip(), "T02 docs")
+        self.run_q("mark", "T01", "done")
+        self.assertEqual(self.run_q("ready").stdout.strip().split("\n"), ["T02 docs", "T03 code"])
+
     def test_unblock_and_recover(self):
         self.write({"defaults": {"verify_cmd": "true"}, "tasks": [
             {"id": "T01", "title": "a", "prompt": "x"},

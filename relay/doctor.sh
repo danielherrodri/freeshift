@@ -75,6 +75,26 @@ else
   bad "missing $(basename "$RELAY_MODELS") (cp models.conf.example models.conf)"
 fi
 
+if [[ "$RELAY_PARALLEL" == "1" ]]; then
+  ok "serial mode: one task at a time"
+elif ! [[ "$RELAY_PARALLEL" =~ ^[1-9][0-9]*$ ]]; then
+  bad "RELAY_PARALLEL must be a whole number >= 1 (got '$RELAY_PARALLEL')"
+else
+  ok "parallel mode: up to $RELAY_PARALLEL tasks at once"
+  for bin in setsid pkill; do command -v "$bin" >/dev/null || bad "parallel mode needs $bin"; done
+  for item in $RELAY_POOL_PARALLEL; do
+    [[ "$item" =~ ^[A-Za-z0-9_.-]+=[1-9][0-9]*$ ]] || bad "RELAY_POOL_PARALLEL entry '$item' is not POOL=N"
+  done
+  if [[ -f "$RELAY_MODELS" ]]; then
+    for pool in $(queue pools); do
+      cap="$(pool_cap "$pool")"; n="$(models_for "$pool" | wc -l)"
+      if ((cap > n)); then
+        warn "pool '$pool' may run $cap tasks at once on $n model(s): they share that quota (set RELAY_POOL_PARALLEL=\"$pool=$n\" to match)"
+      fi
+    done
+  fi
+fi
+
 if [[ -f "$MARKER_FILE" ]]; then ok "this is a relay clone"; else warn "not a relay clone yet (bootstrap.sh makes one)"; fi
 
 if [[ -n "${RELAY_TELEGRAM_TOKEN:-}" && -n "${RELAY_TELEGRAM_CHAT:-}" ]]; then ok "telegram alerts on"; else warn "telegram alerts off (optional)"; fi

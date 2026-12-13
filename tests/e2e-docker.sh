@@ -3,7 +3,8 @@
 # the worker image. Skips when Docker is not usable.
 #   FREESHIFT_TEST_IMAGE=freeshift-worker:latest bash tests/e2e-docker.sh
 # Checks: agent and verify both run in the container, verify leftovers are not
-# committed, doctor's sandbox smoke test, and no container outlives a timeout.
+# committed, doctor's sandbox smoke test, no container outlives a timeout, and
+# parallel mode (worker clones and the re-verify after a merge) in containers.
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SRC="$(cd "$HERE/.." && pwd)"
@@ -31,7 +32,7 @@ AGENT="$WORK/fake-agent.sh"
 cp "$HERE/fake-agent.sh" "$AGENT"
 
 make_project() {
-  local dir="$1" models="$2" extra="$3"
+  local dir="$1" models="$2" extra="$3" queue="${4:-}"
   mkdir -p "$dir/ops"
   git -C "$dir" init -q -b main
   cp -R "$SRC/relay" "$dir/ops/relay"
@@ -43,6 +44,7 @@ make_project() {
 {"defaults": {"verify_cmd": "test -f /.dockerenv && python3 test_calc.py", "max_attempts": 2},
  "tasks": [{"id": "T01", "title": "Implement add", "prompt": "Make add() work."}]}
 EOF
+  [[ -z "$queue" ]] || printf '%s\n' "$queue" > "$dir/ops/relay/TASKS_QUEUE.json"
   printf '%b' "$models" > "$dir/ops/relay/models.conf"
   cat > "$dir/ops/relay/relay.env" <<EOF
 RELAY_RUNNER='bash /opt/fake-agent.sh {model} {prompt_file}'
@@ -85,5 +87,23 @@ grep -q 'exited 137' "$WORK/run2.log" || { cat "$WORK/run2.log"; fail "stubborn 
 left="$(docker ps -aq --filter "label=$(clone_label "$R2")")"
 [[ -z "$left" ]] || fail "containers left running after timeout: $left"
 pass "no container outlives a timeout"
+
+# --- 3. Parallel mode: two workers, each in a container ----------------------
+QP='{"defaults": {"max_attempts": 1},
+ "tasks": [
+  {"id": "P01", "title": "Write a", "prompt": "x", "verify_cmd": "test -f /.dockerenv && grep -qx A a.txt"},
+  {"id": "P02", "title": "Write P02", "prompt": "x", "verify_cmd": "test -f /.dockerenv && grep -qx P02 P02.txt"}
+ ]}'
+P3="$WORK/par"
+make_project "$P3" 'code fake/par\n' $'RELAY_PARALLEL=2\nexport FAKE_MARKS=/tmp/marks\nSANDBOX_PASS_ENV=FAKE_MARKS' "$QP"
+R3="$P3-relay"
+(cd "$R3" && bash ops/relay/watchdog.sh) 2>"$WORK/run3.log" || { cat "$WORK/run3.log"; fail "parallel watchdog run"; }
+summary="$(cd "$R3" && python3 ops/relay/queue.py summary | head -1)"
+[[ "$summary" == *"done=2 "* ]] || { cat "$WORK/run3.log"; fail "parallel tasks not done: $summary"; }
+[[ "$(git -C "$R3" rev-list --count main..relay/v1)" == 2 ]] || fail "expected 2 commits on relay/v1"
+[[ -z "$(git -C "$R3" status --porcelain)" ]] || fail "clone not clean after the parallel run"
+left="$(docker ps -aq --filter "label=$(clone_label "$R3")")"
+[[ -z "$left" ]] || fail "containers left after the parallel run: $left"
+pass "parallel mode: both tasks ran and were verified in containers, then merged"
 
 echo "all docker e2e checks passed"
