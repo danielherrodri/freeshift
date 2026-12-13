@@ -27,6 +27,7 @@ if [[ -z "$WORKER_TID" ]]; then
   flock -n 9 || die "another watchdog is already running in this clone"
 
   guard_clone
+  sanitize_git "$(clone_root)"  # a crashed earlier run may have left planted hooks
   sandbox_cleanup   # containers left by a crashed or killed earlier run
   queue validate >/dev/null || { queue validate; die "queue is invalid"; }
 
@@ -50,6 +51,9 @@ on_exit() {
   local rc=$?
   stop_workers
   sandbox_cleanup
+  # Belt and braces: anything still marked "running" belongs to a task whose
+  # worker is gone (or never got registered before the stop); put it back.
+  queue recover >/dev/null || true
   log "watchdog stopped ($STOP_REASON). $(queue summary | head -1)"
   notify "freeshift: stopped ($STOP_REASON). $(queue summary | head -1)"
   exit "$rc"
@@ -83,6 +87,7 @@ fi
 
 restore() {
   local base="$1"
+  sanitize_git "$ROOT"   # the agent (or the tests it wrote) may have planted hooks
   git -C "$ROOT" reset --hard -q "$base"
   git -C "$ROOT" clean -fdq   # untracked only; ignored files (state/, relay.env) stay
 }
@@ -92,7 +97,7 @@ restore() {
 # clean commit; the patch is only there for you to read or apply by hand.
 save_partial() {
   local base="$1" out="$2"
-  git -C "$ROOT" add -A
+  git -C "$ROOT" add -A || true   # a planted required filter must not kill the run
   if ! git -C "$ROOT" diff --cached --quiet "$base"; then
     mkdir -p "$(dirname "$out")"
     git -C "$ROOT" diff --cached --binary "$base" >"$out"
@@ -102,8 +107,10 @@ save_partial() {
 }
 
 # Returns 0 when the staged change touches the relay folder (not allowed).
+# Fixed-prefix match: $REL_RELAY is a path, not a regex.
 touches_relay() {
-  git -C "$ROOT" diff --cached --name-only | grep -q "^$REL_RELAY/"
+  git -C "$ROOT" diff --cached --name-only |
+    awk -v p="$REL_RELAY/" 'index($0, p) == 1 { ok = 1 } END { exit !ok }'
 }
 
 run_task() {
@@ -222,6 +229,7 @@ run_task() {
     t0=$(date +%s)
     if timeout --kill-after=30 "$RELAY_TASK_TIMEOUT" bash -c "$cmd" </dev/null 9>&- >"$logf" 2>&1; then rc=0; else rc=$?; fi
     sandbox_kill "$cname"   # a stubborn agent survives `timeout`; stop it before touching /work
+    sanitize_git "$ROOT"    # drop hooks/filters it planted before any host-side git runs
     elapsed=$(($(date +%s) - t0))
 
     # Missing Docker image (exit 125, e.g. pruned mid-shift): rebuild once and
@@ -285,7 +293,7 @@ run_task() {
 
     # The agent may have committed on its own: fold that into one relay commit.
     git -C "$ROOT" reset --soft -q "$base"
-    git -C "$ROOT" add -A
+    git -C "$ROOT" add -A || true   # a planted required filter must not kill the run
     if git -C "$ROOT" diff --cached --quiet; then
       # Some CLIs print the quota error and still exit 0.
       if is_quota_error "$logf" "$rc"; then
@@ -341,6 +349,9 @@ run_task() {
       restore "$base"; continue
     fi
     rm -f "$vlogf" "$errf"
+    # Verify ran agent-written tests in the same tree: sanitize again before
+    # the commit below (restore() already covers every failure path).
+    sanitize_git "$ROOT"
 
     # Commit exactly what the agent changed (staged above). Whatever verify
     # left behind (__pycache__, coverage, build output) is thrown away.
@@ -399,12 +410,15 @@ start_worker() {
   rm -rf "$wdir" "$STATE_DIR/results/$tid"
   git clone -q "$ROOT" "$wdir"      # local clone: objects hard-linked, real .git for the agent
   git -C "$wdir" remote remove origin
-  queue mark "$tid" running --note "worker started"
-  log "$tid: worker started (pool $pool)"
+  # Register the worker BEFORE marking it running: `queue mark` is slow, and a
+  # watchdog stopped in the middle of this function must still see the task in
+  # stop_workers (otherwise it stays "running" forever).
   RELAY_WORK_ROOT="$wdir" RELAY_START_TS="$START_TS" \
     setsid bash "$RELAY_DIR/watchdog.sh" --worker "$tid" </dev/null 9>&- &
   WORKER_PID[$tid]=$!
   WORKER_POOL[$tid]="$pool"
+  queue mark "$tid" running --note "worker started"
+  log "$tid: worker started (pool $pool)"
 }
 
 # requeue TASK WHY: back to pending to run again on the new commits, or blocked.
@@ -426,6 +440,7 @@ merge_result() {
   errf="$STATE_DIR/$tid.err"
   read -r sha wbase model <"$STATE_DIR/results/$tid"
   before="$(git -C "$ROOT" rev-parse HEAD)"
+  sanitize_git "$wdir"   # the worker's clone is agent-touched (fetch runs git on it)
   git -C "$ROOT" fetch -q "$wdir" HEAD
   [[ "$(git -C "$ROOT" rev-parse FETCH_HEAD)" == "$sha" ]] || die "$tid: worker result does not match its clone"
   if [[ "$before" == "$wbase" ]]; then
@@ -434,7 +449,7 @@ merge_result() {
     if ! git -C "$ROOT" -c user.name="${RELAY_GIT_NAME:-freeshift}" -c user.email="${RELAY_GIT_EMAIL:-freeshift@localhost}" \
       cherry-pick FETCH_HEAD >>"$WATCHDOG_LOG" 2>&1; then
       git -C "$ROOT" cherry-pick --abort 2>/dev/null || true
-      git -C "$ROOT" reset --hard -q "$before"; git -C "$ROOT" clean -fdq
+      restore "$before"
       requeue "$tid" "merge conflict with tasks that finished first"
       return 0
     fi
@@ -452,7 +467,7 @@ merge_result() {
         sandbox_kill "freeshift-$$-$tid-merge"
       else
         rm -f "$vlogf"
-        git -C "$ROOT" reset --hard -q "$before"; git -C "$ROOT" clean -fdq
+        restore "$before"
         queue mark "$tid" pending --note "sandbox image $SANDBOX_IMAGE missing during merge verify and docker build failed"
         PAR_RC=76
         STOP_REASON="sandbox image $SANDBOX_IMAGE missing and docker build failed; see $STATE_DIR/logs/docker-build.log"
@@ -461,7 +476,7 @@ merge_result() {
       if [[ "$SANDBOX" == "1" ]] && is_missing_image_error "$vlogf" "$vrc"; then
         cat "$vlogf" >>"$STATE_DIR/logs/$tid-merge.log"
         rm -f "$vlogf"
-        git -C "$ROOT" reset --hard -q "$before"; git -C "$ROOT" clean -fdq
+        restore "$before"
         queue mark "$tid" pending --note "sandbox image $SANDBOX_IMAGE still missing after rebuild"
         PAR_RC=76
         STOP_REASON="sandbox image $SANDBOX_IMAGE missing after rebuild; see $STATE_DIR/logs/docker-build.log"
@@ -472,11 +487,12 @@ merge_result() {
     if [[ $vrc -ne 0 ]]; then
       write_verify_error "$tid" "$model" "$vrc" "$verify" "$vlogf" "$errf" "logs/$tid-merge.log"
       rm -f "$vlogf"
-      git -C "$ROOT" reset --hard -q "$before"; git -C "$ROOT" clean -fdq
+      restore "$before"
       requeue "$tid" "verify failed ($vrc) after merging on top of newer commits"
       return 0
     fi
     rm -f "$vlogf"
+    sanitize_git "$ROOT"   # re-verify ran in this tree; clean up before touching git
     git -C "$ROOT" checkout -q -- .
     git -C "$ROOT" clean -fdq
   fi

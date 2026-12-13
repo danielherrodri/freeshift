@@ -287,6 +287,7 @@ passed into the container (`doctor.sh` fails if you try).
 | Agent breaks your working copy | Works in a separate clone made by `bootstrap.sh`; refuses to run anywhere else. |
 | Agent pushes or force-pushes | The relay pushes only `relay/*`, never `--force`, never the base branch. |
 | Agent marks its own work done | Queue frozen at start; status hidden from the container; relay-folder edits discarded. |
+| Agent runs code on the host through `.git` | Every host-side git call runs with hooks, fsmonitor and signing off, and planted hooks, filters and diff/merge drivers are wiped (`sanitize_git`) before the relay touches git. |
 | Agent reads your secrets | Docker with dropped capabilities, no host env except names you list. `verify_cmd` runs in the same sandbox. |
 | A stuck agent keeps running | Containers run with `--init`, are named and killed with bounded timeouts after each attempt, and swept at start, exit, and between tasks. |
 | Bad change slips in | Kept only if `verify_cmd` passes; one commit per task, easy to revert. Failing verify writes a bounded root-cause summary to `state/<task>.err`. |

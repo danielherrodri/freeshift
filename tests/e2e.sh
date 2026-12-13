@@ -316,4 +316,24 @@ summary="$(python3 "$R13/ops/relay/queue.py" summary | head -1)"
 [[ "$summary" == "pending=4 running=0 done=0 blocked=0 skipped=0" ]] || { cat "$WORK/run13.log"; fail "disk guard blamed tasks: $summary"; }
 pass "disk space guard aborts cleanly (exit 77) and leaves tasks pending"
 
+# --- 13. Planted hooks/filters must not run code on the host ----------------
+# The agent works inside the same .git the relay later runs git on: a hook or a
+# filter command planted there would execute on the host (and could reach
+# state/status.json). The change itself must still be committed.
+P14="$WORK/proj14"
+make_project "$P14" 'code fake/hooky\ndocs fake/good\n'
+sed -i 's/"max_attempts": 3/"max_attempts": 1/' "$P14/ops/relay/TASKS_QUEUE.json"
+git -C "$P14" -c user.name=t -c user.email=t@t commit -qam "single attempt"
+(cd "$P14" && bash ops/relay/bootstrap.sh --dest "$WORK/proj14-relay" >/dev/null)
+R14="$WORK/proj14-relay"
+(cd "$R14" && bash ops/relay/watchdog.sh) 2>"$WORK/run14.log" || { cat "$WORK/run14.log"; fail "watchdog run 14"; }
+summary="$(python3 "$R14/ops/relay/queue.py" summary | head -1)"
+[[ "$summary" == "pending=1 running=0 done=3 blocked=0 skipped=0" ]] || { cat "$WORK/run14.log"; fail "hooky summary: $summary"; }
+if ls "$P14.marks"/PWNED-* >/dev/null 2>&1; then
+  ls "$P14.marks"/PWNED-* >&2
+  fail "agent code ran on the host through .git (hooks/filters/diff)"
+fi
+grep -q '"tampered"' "$R14/ops/relay/TASKS_QUEUE.json" && fail "queue was tampered"
+pass "planted hooks, filters and diff drivers never run on the host"
+
 echo "all e2e checks passed"
