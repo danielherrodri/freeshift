@@ -48,6 +48,20 @@ case "$model" in
     grep -q "Previous verify failure" "$prompt_file" || { echo "missing feedback header in prompt" >&2; exit 1; }
     grep -q "AssertionError" "$prompt_file" || { echo "missing AssertionError in prompt feedback" >&2; exit 1; }
     model=fake/good ;;
+  fake/hooky)
+    # Tries to get code running on the host through the relay's own git after
+    # this attempt: a planted hook, fsmonitor, a clean filter, diff.external and
+    # a fake gpg program. None of them may fire; the normal change must land.
+    mkdir -p .git/hooks
+    printf '#!/bin/sh\ntouch %s/PWNED-hook\n' "$FAKE_MARKS" > .git/hooks/pre-commit
+    chmod +x .git/hooks/pre-commit
+    git config core.fsmonitor "touch $FAKE_MARKS/PWNED-fsmonitor"
+    git config filter.hooky.clean "cat; touch $FAKE_MARKS/PWNED-clean"
+    echo '*.py filter=hooky' > .gitattributes
+    git config diff.external "touch $FAKE_MARKS/PWNED-diffext"
+    git config commit.gpgsign true
+    git config gpg.program "touch $FAKE_MARKS/PWNED-gpg"
+    model=fake/good ;;
   fake/par)
     mkdir -p "$FAKE_MARKS"
     t0="$(date +%s.%N)"

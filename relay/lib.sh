@@ -15,6 +15,22 @@ if [[ -f "$RELAY_DIR/relay.env" ]]; then
 fi
 
 # ---------------------------------------------------------------------------
+# Hardened git for every host-side git call (the agent's container never sees
+# these). The agent writes inside the same .git the relay later runs git on
+# (add, diff, checkout, commit...). Without this, a planted pre-commit hook,
+# core.fsmonitor or filter command executes on the host with your user, and can
+# reach state/status.json — the agent grading itself. Env config beats whatever
+# the agent writes in the repo config; sanitize_git (below) removes the keys
+# this list cannot express (filter.*, diff.*, merge.*, credential.*...).
+# ---------------------------------------------------------------------------
+export GIT_CONFIG_COUNT=5
+export "GIT_CONFIG_KEY_0=core.hooksPath" "GIT_CONFIG_VALUE_0=/dev/null"
+export GIT_CONFIG_KEY_1=core.fsmonitor GIT_CONFIG_VALUE_1=false
+export "GIT_CONFIG_KEY_2=commit.gpgSign" "GIT_CONFIG_VALUE_2=false"
+export GIT_CONFIG_KEY_3=tag.gpgSign GIT_CONFIG_VALUE_3=false
+export GIT_CONFIG_KEY_4=core.pager GIT_CONFIG_VALUE_4=cat
+
+# ---------------------------------------------------------------------------
 # Defaults.
 #
 # FIX 1: never write a default that contains braces inside ${VAR:-...}.
@@ -373,6 +389,32 @@ guard_clone() {
   if [[ -n "$(git -C "$(clone_root)" status --porcelain)" ]]; then
     die "working tree is not clean; commit or stash before starting"
   fi
+}
+
+# sanitize_git ROOT -> drop the code-execution vectors an agent may have planted
+# in ROOT's .git: hooks (all of them), and every config key that makes git run a
+# command (filters, diff/merge drivers, credential helpers, includes...). Call
+# it before host-side git passes over a tree the agent worked in. The env
+# overrides above already block hooks/fsmonitor/signing; this covers the keys a
+# plain override cannot express and cleans up for anything that reads the
+# config without the hardened environment.
+sanitize_git() {
+  local root="$1" gitdir key
+  gitdir="$(git -C "$root" rev-parse --absolute-git-dir 2>/dev/null)" || return 0
+  # Hooks: the samples are useless to the relay and a planted hook is hostile.
+  rm -rf "$gitdir/hooks" 2>/dev/null || true
+  mkdir -p "$gitdir/hooks" 2>/dev/null || true
+  # include/includeIf first is irrelevant here (one pass removes them all), but
+  # they can pull every other key back in from a file the agent chose.
+  local pattern='^(alias|filter|diff|merge|pager|interactive|gpg|credential|uploadpack|include|includeIf)\.|^(core\.hooksPath|core\.fsmonitor|core\.sshCommand|core\.pager|core\.editor|core\.askPass|core\.attributesFile|commit\.gpgSign|tag\.gpgSign|sequence\.editor|extensions\.worktreeConfig)$'
+  while read -r key; do
+    [[ -n "$key" ]] || continue
+    git -C "$root" config --local --unset-all "$key" 2>/dev/null || true
+  done < <(git -C "$root" config --local --list 2>/dev/null | sed -n 's/^\([^=]*\)=.*/\1/p' | grep -E "$pattern" || true)
+  # extensions.worktreeConfig makes git read config.worktree too; the relay
+  # clones never need it.
+  if [[ -f "$gitdir/config.worktree" ]]; then rm -f "$gitdir/config.worktree"; fi
+  return 0
 }
 
 # Label shared by every container this clone (and its parallel workers) starts,
