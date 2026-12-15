@@ -8,7 +8,7 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: shellcheck
         run: shellcheck -x -S warning install.sh relay/*.sh tests/*.sh
       - name: installer
@@ -24,7 +24,7 @@ jobs:
   docker:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: build the worker image
         run: docker build -f docker/Dockerfile.worker -t freeshift-worker:latest .
       - name: end to end in Docker mode (fake agent)
