@@ -50,7 +50,7 @@ freeshift lives inside your project, in `ops/relay/`; your project is `myapp` be
 ```bash
 # 1. Add it to your project (writes ops/relay/ only; read install.sh first if you like)
 cd ~/projects/myapp
-curl -fsSL https://raw.githubusercontent.com/danielherrodri/freeshift/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/danielherrodri/freeshift/v0.2.2/install.sh | bash -s -- --version v0.2.2
 #    Put real model ids in ops/relay/models.conf (OpenCode: run `opencode models`).
 #    If your agent CLI needs a login, log in once on the host: SANDBOX_MOUNTS
 #    in relay.env shares that login data with the sandbox.
@@ -73,7 +73,8 @@ tmux new -s myapp-relay
 bash ops/relay/watchdog.sh                         # Ctrl+B, then D to detach
 ```
 
-Installer options: `| bash -s -- --version v0.2.0` pins a release, `--update` refreshes
+Installer options: `--version vX.Y.Z` pins a release (drop it, and use `main` in the URL,
+for the unreleased code), `--update` refreshes
 the code later and keeps your config, queue and specs, `--dir` picks another folder.
 Without curl: `git clone https://github.com/danielherrodri/freeshift` and run
 `bash ../freeshift/install.sh` (or wherever you cloned it) from your project.
