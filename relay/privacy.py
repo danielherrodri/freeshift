@@ -7,7 +7,10 @@ def classification(project, task):
 
 def allow(model, project="private", task="private"):
     # Even public tasks cannot spend money or fall back to an API in offline mode.
-    from models import PINNED
+    if __package__:
+        from .models import PINNED
+    else:
+        from models import PINNED
     record = PINNED.get(model.get("filename"))
     if not record or model.get("provider") != "local" or model.get("cost") != 0:
         return False

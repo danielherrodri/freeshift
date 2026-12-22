@@ -6,7 +6,10 @@ import re
 from graphlib import CycleError, TopologicalSorter
 from pathlib import Path, PurePosixPath
 
-from contracts import contradictions, missing_refs, shared_paths, valid_budget
+if __package__:
+    from .contracts import contradictions, missing_refs, shared_paths, valid_budget
+else:
+    from contracts import contradictions, missing_refs, shared_paths, valid_budget
 
 IDENT = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
 PROFILES = {"python-queue": {"QUEUE-ORDER", "QUEUE-CYCLE", "HOST-GATE", "NONBLANK-PROMPT"}}

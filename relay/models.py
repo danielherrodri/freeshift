@@ -12,7 +12,10 @@ PINNED = {
 
 
 def inventory(folder):
-    from offline import weights
+    if __package__:
+        from .offline import weights
+    else:
+        from offline import weights
     for filename, (size, revision, sha, memory) in PINNED.items():
         path = folder / filename
         if path.is_symlink() or not path.is_file() or weights(path) != sha:
@@ -27,7 +30,10 @@ if __name__ == "__main__":
     import json
     from pathlib import Path
     import time
-    from offline import ENGINE, WORKER, container
+    if __package__:
+        from .offline import ENGINE, WORKER, container
+    else:
+        from offline import ENGINE, WORKER, container
     from context import isolated
     candidates = list(inventory(Path.home() / ".cache/freeshift"))
     if not candidates:

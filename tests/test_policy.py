@@ -94,3 +94,10 @@ class Policy(unittest.TestCase):
             return dict(id=i, read=read, write=write, depends_on=[])
         batch = [job(1, ["a"], []), job(2, [], ["a"]), job(3, ["a"], [])]
         self.assertEqual([j["id"] for j in scope.independent(batch, [], 2)], [1, 3])
+
+    def test_standalone_journal_import_does_not_rely_on_discovery_order(self):
+        import subprocess
+        result = subprocess.run([sys.executable, "-E", "-s", "-c",
+                                 "from relay import evidence, routing, privacy, offline"],
+                                cwd=ROOT, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)

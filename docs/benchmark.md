@@ -21,3 +21,9 @@ The smaller model passed 3/10 calibration exercises and the larger passed 7/10. 
 ## Independent follow-up
 
 Commit `c21a8b7` used a Python system message even for Bash tasks. The follow-up supplies a language-specific system message and bounded repair feedback. Use `--split holdout` with a fresh output file for the second set of 20 exercises. It has a different difficulty mix. A difference in scores alone cannot establish the effect of the change.
+
+On the second set the same 1.5B weights passed 12/20 on the first attempt and 12/20 overall. All three shell tasks passed. Python failures included dependency handling, ordering, input validation and slot limits. This result also missed the release thresholds. Keep a reviewer in the loop. Neither run measured paired human review time.
+
+## Reconstruction and evaluation answer different questions
+
+The [development exercise](../examples/self-development.json) contains specifications refined after earlier failed drafts. The isolated reconstruction passed 18 tasks in 22 attempts, including four successful repairs, with 64 cumulative input cases. The supervisor created 18 local snapshot commits across 30 files. Each generated definition was compared with the integrated source. These replay numbers measure reproducibility of reviewed tasks. Use fresh reserved cases to estimate success on unfamiliar work.

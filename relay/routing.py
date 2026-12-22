@@ -7,8 +7,14 @@ def priority(model):
 
 
 def select(models, records, memory, context, tool="python"):
-    from models import fits
-    from privacy import allow
+    if __package__:
+        from .models import fits
+    else:
+        from models import fits
+    if __package__:
+        from .privacy import allow
+    else:
+        from privacy import allow
     eligible = [m for m in models if allow(m) and fits(m, memory, context) and tool in m["tools"]]
     if not eligible:
         return None, "no eligible local weights"

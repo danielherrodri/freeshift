@@ -10,8 +10,14 @@ import time
 import uuid
 from pathlib import Path
 
-from plan import require
-from guidance import role
+if __package__:
+    from .plan import require
+else:
+    from plan import require
+if __package__:
+    from .guidance import role
+else:
+    from guidance import role
 
 ENGINE = "ghcr.io/ggml-org/llama.cpp@sha256:187ddcffd9739170801ea42e03e25ed22335e7cbe56adbbad02a0774ffb5f6cb"
 WORKER = "ghcr.io/danielherrodri/freeshift-worker@sha256:87172cd12b5d1c3b8613474a2160a45ef1018257658c18f13dcdc8dc83438740"

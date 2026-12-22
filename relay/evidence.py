@@ -4,7 +4,10 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-from plan import digest, encode, read_json, require
+if __package__:
+    from .plan import digest, encode, read_json, require
+else:
+    from plan import digest, encode, read_json, require
 
 
 def reconcile(head, base, accepted):
@@ -73,7 +76,10 @@ def prepare_commit(lab, report, files, changes, previous, allowed, protected):
     parents = [] if parent == "0"*40 else ["-p", parent]
     revision = git(lab, "commit-tree", tree(lab, files), *parents,
                    "-m", f"{tid} {report['plan']} {report['tree']}")
-    from scope import staged
+    if __package__:
+        from .scope import staged
+    else:
+        from scope import staged
     raw = git(lab, "diff-tree", "--raw", "-z", "--no-commit-id", "--no-renames",
               "-r", tree(lab, previous), revision).encode()
     require(staged(raw, allowed, protected), "unexpected change in candidate commit")
