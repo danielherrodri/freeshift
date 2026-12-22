@@ -3,7 +3,7 @@
 Thanks for helping. Issues and pull requests are welcome, in English or Spanish.
 Everyone taking part follows the [Code of Conduct](CODE_OF_CONDUCT.md).
 
-freeshift stays small on purpose: bash plus one Python file (`relay/queue.py`), no
+freeshift stays small on purpose: Bash and Python's standard library, no
 server, no database and no new runtime dependencies. A change that makes it bigger
 needs a good reason in the PR.
 

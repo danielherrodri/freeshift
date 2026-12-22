@@ -1,0 +1,379 @@
+{
+  "version": 2,
+  "base_sha": "48242aef78072f9b66c8031984a956ed12c225d9",
+  "objective": "F19. Produce reviewable FreeShift evidence, with failures first, without raw logs or invented costs.",
+  "sources": [
+    "relay/queue.py",
+    "tests/test_queue.py"
+  ],
+  "tasks": [
+    {
+      "id": "F19-A",
+      "title": "Rank attempts and recommend the next decision",
+      "depends_on": [],
+      "parts": [
+        {
+          "name": "decision",
+          "path": "relay/report.py",
+          "operation": "add",
+          "prompt": "Implement decision(status). Return the string from this mapping: 'blocked' maps to 'repair', 'waiting' maps to 'human', 'review' maps to 'inspect', 'retry' maps to 'retry'. Any other value returns 'wait'.",
+          "cases": [
+            {
+              "args": [
+                "blocked"
+              ],
+              "expected": "repair"
+            },
+            {
+              "args": [
+                "waiting"
+              ],
+              "expected": "human"
+            },
+            {
+              "args": [
+                "review"
+              ],
+              "expected": "inspect"
+            },
+            {
+              "args": [
+                "retry"
+              ],
+              "expected": "retry"
+            },
+            {
+              "args": [
+                "running"
+              ],
+              "expected": "wait"
+            },
+            {
+              "args": [
+                "prepared"
+              ],
+              "expected": "wait"
+            },
+            {
+              "args": [
+                "paused"
+              ],
+              "expected": "wait"
+            },
+            {
+              "args": [
+                "unknown"
+              ],
+              "expected": "wait"
+            }
+          ]
+        },
+        {
+          "name": "risk_order",
+          "path": "relay/report.py",
+          "operation": "add",
+          "prompt": "Implement risk_order(attempts). Make list failures with all dictionaries whose 'check' is not equal to 'PASS'. Make list successes with all dictionaries whose 'check' equals 'PASS'. Return failures + successes. Use two list comprehensions. Do not sort.",
+          "cases": [
+            {
+              "args": [
+                [
+                  {
+                    "task": "A",
+                    "check": "PASS"
+                  },
+                  {
+                    "task": "B",
+                    "check": "TEST"
+                  },
+                  {
+                    "task": "C",
+                    "check": "TIMEOUT"
+                  },
+                  {
+                    "task": "D",
+                    "check": "PASS"
+                  }
+                ]
+              ],
+              "expected": [
+                {
+                  "task": "B",
+                  "check": "TEST"
+                },
+                {
+                  "task": "C",
+                  "check": "TIMEOUT"
+                },
+                {
+                  "task": "A",
+                  "check": "PASS"
+                },
+                {
+                  "task": "D",
+                  "check": "PASS"
+                }
+              ]
+            },
+            {
+              "args": [
+                []
+              ],
+              "expected": []
+            },
+            {
+              "args": [
+                [
+                  {
+                    "task": "A",
+                    "check": "PASS"
+                  },
+                  {
+                    "task": "C",
+                    "check": "TIMEOUT"
+                  }
+                ]
+              ],
+              "expected": [
+                {
+                  "task": "C",
+                  "check": "TIMEOUT"
+                },
+                {
+                  "task": "A",
+                  "check": "PASS"
+                }
+              ]
+            }
+          ],
+          "hints": {
+            "CASE": "Write risk_order(attempts) as a function with one return statement. Use built-in sorted with key lambda item: item['check'] == 'PASS'.",
+            "MUTATION": "Write risk_order(attempts) as a function with one return statement. Use built-in sorted with key lambda item: item['check'] == 'PASS'."
+          }
+        },
+        {
+          "name": "DecisionTests",
+          "path": "tests/test_f19.py",
+          "operation": "add",
+          "module": "report",
+          "prompt": "Write two unittest methods. Assert report.decision('blocked') equals 'repair'. Assert report.decision('running') equals 'wait'."
+        }
+      ],
+      "budget": {
+        "max_attempts": 3,
+        "timeout_seconds": 240
+      }
+    },
+    {
+      "id": "F19-B",
+      "title": "Build a structured review and Markdown with pending work",
+      "depends_on": [
+        "F19-A"
+      ],
+      "parts": [
+        {
+          "name": "summary",
+          "path": "relay/report.py",
+          "operation": "add",
+          "prompt": "Implement summary(data). Return a new dict. Copy only these keys from data using data.get(key): status, pending, files, base, commit, api_spend_usd. Add key 'decision' using existing decision(data.get('status')). Add key 'attempts' using existing risk_order(data.get('attempts', [])). No other keys. Both helper functions are already defined.",
+          "cases": [
+            {
+              "args": [
+                {
+                  "status": "waiting",
+                  "pending": [
+                    "REVIEW"
+                  ],
+                  "base": "abc123",
+                  "commit": null,
+                  "files": [
+                    "relay/report.py"
+                  ],
+                  "api_spend_usd": 0,
+                  "attempts": [
+                    {
+                      "task": "A",
+                      "check": "PASS"
+                    },
+                    {
+                      "task": "B",
+                      "check": "TEST"
+                    },
+                    {
+                      "task": "C",
+                      "check": "TIMEOUT"
+                    },
+                    {
+                      "task": "D",
+                      "check": "PASS"
+                    }
+                  ],
+                  "raw": "DO_NOT_COPY"
+                }
+              ],
+              "expected": {
+                "status": "waiting",
+                "pending": [
+                  "REVIEW"
+                ],
+                "files": [
+                  "relay/report.py"
+                ],
+                "base": "abc123",
+                "commit": null,
+                "api_spend_usd": 0,
+                "decision": "human",
+                "attempts": [
+                  {
+                    "task": "B",
+                    "check": "TEST"
+                  },
+                  {
+                    "task": "C",
+                    "check": "TIMEOUT"
+                  },
+                  {
+                    "task": "A",
+                    "check": "PASS"
+                  },
+                  {
+                    "task": "D",
+                    "check": "PASS"
+                  }
+                ]
+              }
+            },
+            {
+              "args": [
+                {
+                  "status": "blocked",
+                  "attempts": [],
+                  "api_spend_usd": null
+                }
+              ],
+              "expected": {
+                "status": "blocked",
+                "pending": null,
+                "files": null,
+                "base": null,
+                "commit": null,
+                "api_spend_usd": null,
+                "decision": "repair",
+                "attempts": []
+              }
+            },
+            {
+              "args": [
+                {
+                  "status": "review",
+                  "pending": [],
+                  "files": [
+                    "new.py"
+                  ],
+                  "base": "base",
+                  "commit": "def",
+                  "api_spend_usd": 0
+                }
+              ],
+              "expected": {
+                "status": "review",
+                "pending": [],
+                "files": [
+                  "new.py"
+                ],
+                "base": "base",
+                "commit": "def",
+                "api_spend_usd": 0,
+                "decision": "inspect",
+                "attempts": []
+              }
+            },
+            {
+              "args": [
+                {
+                  "status": "running",
+                  "raw": "never"
+                }
+              ],
+              "expected": {
+                "status": "running",
+                "pending": null,
+                "files": null,
+                "base": null,
+                "commit": null,
+                "api_spend_usd": null,
+                "decision": "wait",
+                "attempts": []
+              }
+            }
+          ]
+        },
+        {
+          "name": "markdown",
+          "path": "relay/report.py",
+          "operation": "add",
+          "prompt": "Implement markdown(summary). Build a list of lines initialized with '# FreeShift'. For each key,value in summary.items() append a separate line formatted as '- key: value'. Return all lines joined with a newline, without a trailing newline. Use str(value) for None and lists. Do not print.",
+          "cases": [
+            {
+              "args": [
+                {
+                  "status": "waiting",
+                  "pending": [
+                    "REVIEW"
+                  ],
+                  "api_spend_usd": null
+                }
+              ],
+              "contains": [
+                "# FreeShift\n",
+                "\n- status: waiting",
+                "\n- pending: ['REVIEW']",
+                "\n- api_spend_usd: None"
+              ]
+            },
+            {
+              "args": [
+                {
+                  "decision": "repair",
+                  "files": [
+                    "relay/report.py"
+                  ],
+                  "attempts": [
+                    "F19 TIMEOUT"
+                  ]
+                }
+              ],
+              "contains": [
+                "# FreeShift\n",
+                "\n- decision: repair",
+                "\n- files: ['relay/report.py']",
+                "\n- attempts: ['F19 TIMEOUT']"
+              ]
+            }
+          ],
+          "hints": {
+            "CASE": "Write markdown(summary). Return a string. First line is '# FreeShift'. Add a newline and '- ' then the key, ': ' and str(value) for each item using a for loop. Do not concatenate bullets on the same line."
+          }
+        },
+        {
+          "name": "SummaryTests",
+          "path": "tests/test_f19.py",
+          "operation": "add",
+          "module": "report",
+          "prompt": "Write one test method checking report.summary({'status':'waiting'})['decision'] equals 'human'. Write a second test asserting report.summary({'status':'running'})['attempts'] equals an empty list."
+        }
+      ],
+      "budget": {
+        "max_attempts": 3,
+        "timeout_seconds": 240
+      }
+    },
+    {
+      "id": "REVIEW",
+      "host": true,
+      "depends_on": [
+        "F19-A",
+        "F19-B"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,22 @@
+[
+ ["queue.prerequisites","return whether all dependencies in the list x have status 'done', an empty list is ready",[[[],true],[["done","done"],true],[["done","failed"],false]]],
+ ["queue.priority","return task IDs ordered by ascending integer priority, preserving ties. x is a list of [id, priority] pairs",[[[["z",1],["a",1],["b",0]],["b","z","a"]],[[],[]]]],
+ ["queue.retry","return list of task names whose attempt count is less than 2 from dictionary x in insertion order",[[{"z":0,"b":2,"a":1},["z","a"]],[{},[]]]],
+ ["bash.extension","print the argument $1 with a trailing .txt removed. Preserve spaces and leave other suffixes unchanged",[["a b.txt","a b"],["x.json","x.json"],["x.txt.txt","x.txt"]]],
+ ["bash.nonempty","print present for a nonempty regular file named by $1 and missing otherwise",[["/etc/passwd","present"],["/tmp","missing"],["/absent","missing"]]],
+ ["bash.status","print ok if $1 is 0, retry if it is 75 and stop otherwise",[["0","ok"],["75","retry"],["1","stop"]]],
+ ["data.merge","return new dictionary from pair of dictionaries x with later keys overriding earlier values",[[[{"a":1,"b":2},{"a":0}],{"a":0,"b":2}],[[{},{}],{}]]],
+ ["data.truncate","return last three events in list x in original order",[[[1,2,3,4],[2,3,4]],[[2],[2]],[[],[]]]],
+ ["data.valid","check if x is a dictionary whose id exists and is a nonblank string",[[null,false],[{"id":" "},false],[{"id":"a"},true],[{"id":5},false]]],
+ ["quality.coverage","check if every name in list x[0] is in list x[1] and x[0] is not empty",[[[["a","b"],["b","a","c"]],true],[[[],[]],false],[[["x"],["a"]],false]]],
+ ["quality.failures","count failed cases where list x has dictionary items with status equal to failed",[[[{"status":"passed"},{"status":"failed"}],1],[[],0]]],
+ ["quality.unstable","check whether list of boolean results x contains both True and False",[[[true,false],true],[[false,false],false],[[],false]]],
+ ["privacy.fields","drop keys named debug and body from dictionary x returning a new dictionary",[[{"debug":"x","body":"y","status":"ok"},{"status":"ok"}],[{},{}]]],
+ ["privacy.location","check if path string x is relative POSIX and has no .. path component", [["../bad",false],["/tmp/file",false],["tests/a.py",true],["a/../x",false]]],
+ ["privacy.query","remove query from URL string x by cutting at the first question mark",[["a?x=1?y","a"],["abc","abc"]]],
+ ["privacy.allow","return sorted unique items common to both lists in pair x",[[[["a","b","z"],["z","a","a"]],["a","z"]],[[[],["q"]],[]]]],
+ ["ops.slots","return whether pair x of requested and available positive slots can proceed. Requested must be greater than zero and no more than available",[[[0,2],false],[[2,2],true],[[4,3],false]]],
+ ["ops.backoff","return two to the power x capped at 60, x is nonnegative integer",[[0,1],[2,4],[6,60]]],
+ ["ops.lease","return expired worker ids sorted alphabetically. x is a dictionary from worker id to seconds remaining. Zero counts as expired",[[{"z":0,"b":-1,"a":1},["b","z"]],[{},[]]]],
+ ["ops.commit","check if both strings in x are equal and nonempty",[[["a","a"],true],[["a","b"],false],[["",""],false]]]
+]

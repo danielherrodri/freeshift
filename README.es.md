@@ -13,6 +13,12 @@ te sirva.
 
 [English](README.md)
 
+**Piloto local desde el repositorio.** [Prueba dos correcciones en cadena con un modelo local](docs/offline.es.md). El modelo trabaja sin red ni API de pago. El resultado es un parche para revisión. Una tarea humana requiere `done` incluso si se omite una dependencia intermedia.
+
+**Desarrollo en varios archivos.** [Ejecuta F19, la tarea de informes de FreeShift](docs/report.md#ejecutar-f19). Un modelo local escribe funciones y pruebas en un laboratorio privado. FreeShift verifica el resultado con casos independientes y espera la revisión humana.
+
+**Autodesarrollo local.** [Reconstruye 18 funciones de FreeShift y sus pruebas](docs/self-improvement.md#ejecutar-la-cola-local) con pesos verificados, reanudación y revisión local.
+
 ![Cómo funciona freeshift: en la tarde escribes una cola; de noche un agente en un sandbox de Docker programa cada tarea y tus pruebas deciden; si pasan queda un commit en relay/v1, si fallan se descarta y prueba el siguiente modelo; en la mañana revisas y fusionas.](docs/freeshift-flow.svg)
 
 ## ¿Por qué otro ejecutor de agentes?
@@ -53,7 +59,7 @@ freeshift vive dentro de tu proyecto, en `ops/relay/`; abajo tu proyecto se llam
 ```bash
 # 1. Agrégalo a tu proyecto (solo escribe en ops/relay/; si quieres, lee antes install.sh)
 cd ~/proyectos/miapp
-curl -fsSL https://raw.githubusercontent.com/danielherrodri/freeshift/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/danielherrodri/freeshift/v0.2.2/install.sh | bash -s -- --version v0.2.2
 #    Pon ids de modelos reales en ops/relay/models.conf (en OpenCode: `opencode models`).
 #    Si la CLI de tu agente pide iniciar sesión, hazlo una vez en el servidor:
 #    SANDBOX_MOUNTS en relay.env comparte esa sesión con el sandbox.
@@ -76,7 +82,8 @@ tmux new -s miapp-relay
 bash ops/relay/watchdog.sh                         # Ctrl+B y luego D para salir sin detenerlo
 ```
 
-Opciones del instalador: `| bash -s -- --version v0.2.0` fija una versión, `--update`
+Opciones del instalador: `--version vX.Y.Z` fija una versión (quítalo y usa `main` en la URL
+para el código sin publicar), `--update`
 actualiza el código después y conserva tu configuración, cola y specs, y `--dir` elige
 otra carpeta. Sin curl: `git clone https://github.com/danielherrodri/freeshift` y corre
 `bash ../freeshift/install.sh` (o donde lo hayas clonado) desde tu proyecto.

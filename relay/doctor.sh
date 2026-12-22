@@ -2,6 +2,11 @@
 # freeshift/relay/doctor.sh — check the setup before you leave it running all night.
 # Exit 0 when everything a run needs is in place.
 # shellcheck shell=bash
+# Protected runs never source the legacy environment or load its network settings.
+if [[ "${1:-}" == "--offline" ]]; then
+  shift
+  exec python3 -E -s "$(dirname "${BASH_SOURCE[0]}")/models.py" "$@"
+fi
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 set +o errexit
 
