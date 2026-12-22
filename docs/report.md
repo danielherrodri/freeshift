@@ -6,8 +6,7 @@ The [F19 queue](../examples/f19.json) turns a FreeShift development task into
 two serial jobs. The first creates a Python module and its test file. The
 second extends both. A separate supervisor runs the generated tests, the
 declared regressions and independent cases. The worker sees inputs only.
-A human review ends the run. No API keys, automatic commits or network access
-are required during inference. The existing hosted watchdog has separate
+A human review ends the run. The supervisor records snapshot commits in a private lab repository. Inference needs no API keys or network access. The existing hosted watchdog has separate
 settings. Use this feature from a FreeShift source checkout on Linux.
 
 Use the [pinned local model and images](offline.md#reproduce-from-the-repository-root).
@@ -59,7 +58,7 @@ python3 relay/review.py --lab "$lab" --format json
 | --- | --- |
 | `status`, `pending` | Estado y lista de tareas que aún no se han aceptado. |
 | `decision` | `human` pide revisión, `repair` requiere corregir un bloqueo, `retry` permite reintentar, `wait` mantiene la espera e `inspect` deja la revisión del resultado. |
-| `base`, `commit`, `files` | Identidad de la base, commit si existe y rutas cambiadas. El laboratorio no crea commits. |
+| `base`, `commit`, `files` | Identidad de la base, commit si existe y rutas cambiadas. Los commits privados del laboratorio solo contienen los archivos declarados. |
 | `attempts` | Intentos fallidos primero, luego los correctos, con tarea, número, comprobación, hash del modelo y segundos. |
 | `regressions` | Intentos en los que falló la batería de regresión. Los fallos de formato o comportamiento aparecen en la tabla de intentos. |
 | `api_spend_usd` | Gasto documentado. Si se desconoce, JSON deja `null` y Markdown muestra `unknown`. |

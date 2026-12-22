@@ -137,3 +137,75 @@ class Develop(unittest.TestCase):
             return subprocess.CompletedProcess([], 0, dev.encode([[2, 0], [[1], [0]]]), b"Ran 0 tests")
         with patch.object(dev, "container", side_effect=fake):
             self.assertEqual(dev.verify(BASE, self.plan["tasks"][:1], 999)[0], "TEST")
+
+    def test_crash_before_and_after_ref_publication(self):
+        for position in ("before", "after"):
+            with self.subTest(position=position):
+                self.args.step = True
+                self.args.lab = self.lab = self.root / position
+                dev.prepare(self.path, self.lab)
+                original = dev.evidence.git
+
+                def crash(lab, *args, **kwargs):
+                    if args[0] == "update-ref":
+                        if position == "after":
+                            original(lab, *args, **kwargs)
+                        raise OSError("interrupted")
+                    return original(lab, *args, **kwargs)
+
+                with patch.object(dev.evidence, "git", side_effect=crash), \
+                        patch.object(dev, "complete", side_effect=ANSWERS), \
+                        patch.object(dev, "verify", return_value=("PASS", None, 2)):
+                    with self.assertRaises(OSError):
+                        dev.run(self.args)
+                self.assertEqual(self.report()["completed"], [])
+                self.assertTrue((self.lab / "transaction.json").exists())
+                with patch.object(dev, "complete", side_effect=ANSWERS[2:]) as model, \
+                        patch.object(dev, "verify", return_value=("PASS", None, 4)):
+                    self.assertEqual(dev.run(self.args), 0)
+                    self.assertEqual(dev.run(self.args), 0)
+                    self.assertEqual(model.call_count, 2)
+                self.assertEqual(original(self.lab, "rev-list", "--count", "refs/heads/candidate"), "2")
+                self.assertEqual(self.report()["completed"], ["A", "B"])
+                original(self.lab, "update-ref", "refs/heads/candidate", self.report()["attempts"][0]["commit"])
+                with self.assertRaises(ValueError):
+                    dev.run(self.args)
+
+    def test_io_failure_before_journal_retries_without_accepting(self):
+        self.args.step = True
+        with patch.object(dev.evidence, "prepare_commit", side_effect=OSError("full")), \
+                patch.object(dev, "complete", side_effect=ANSWERS), \
+                patch.object(dev, "verify", return_value=("PASS", None, 2)):
+            with self.assertRaises(OSError):
+                dev.run(self.args)
+        self.assertFalse(self.report()["completed"])
+        with patch.object(dev, "complete", side_effect=ANSWERS), \
+                patch.object(dev, "verify", return_value=("PASS", None, 2)):
+            self.assertEqual(dev.run(self.args), 0)
+        self.assertEqual(self.report()["completed"], ["A"])
+        self.assertEqual(len(self.report()["attempts"]), 2)
+
+    def test_two_disjoint_workers_reserve_only_one_attempt(self):
+        from threading import Barrier
+        barrier = Barrier(2)
+        def generate(model, prompt, deadline):
+            barrier.wait(timeout=3)
+            return ANSWERS[1 if "unittest" in prompt else 0]
+        self.args.workers, self.args.attempts = 2, 1
+        with patch.object(dev, "complete", side_effect=generate), \
+                patch.object(dev, "verify", return_value=("PASS", None, 2)):
+            self.assertEqual(dev.run(self.args), 2)
+        self.assertEqual(len(self.report()["attempts"]), 1)
+        self.assertEqual(self.report()["pending"], ["B", "REVIEW"])
+
+    def test_no_new_attempt_after_deadline(self):
+        self.args.seconds = 0
+        with patch.object(dev, "complete", side_effect=self.fail):
+            self.assertEqual(dev.run(self.args), 2)
+        self.assertFalse(self.report()["attempts"])
+
+    def test_trivial_test_does_not_override_oracle(self):
+        def wrong(image, entry, args, mounts, deadline):
+            return subprocess.CompletedProcess([], 0, dev.encode([[0, 0], [[1], [0]]]), b"Ran 1 test")
+        with patch.object(dev, "container", side_effect=wrong):
+            self.assertEqual(dev.verify(BASE, self.plan["tasks"][:1], 999)[0], "CASE_1")

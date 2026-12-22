@@ -1,5 +1,9 @@
 """Develop reviewed Python features across files in an offline, disposable snapshot."""
 import argparse
+from threading import Thread
+from budget import available
+from models import inventory
+from routing import select
 import ast
 import difflib
 import fcntl
@@ -12,6 +16,13 @@ import tempfile
 import time
 from pathlib import Path
 
+import evidence
+import scope
+from evidence import atomic
+from judge import counts_match
+from recovery import strategy
+from redact import safe_diagnostic
+from context import paths
 from offline import ENGINE, WORKER, complete, container, weights
 from plan import IDENT, digest, encode, read_json, require
 
@@ -21,20 +32,13 @@ RESERVED = {"relay/develop.py", "relay/freeshift", "relay/offline.py", "relay/pl
 NAME = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,60}")
 
 
-def atomic(path, content):
-    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
-        tmp.write(content)
-        tmp.flush()
-        os.fsync(tmp.fileno())
-    Path(tmp.name).replace(path)
-
-
 def manifest(files):
     return digest(encode({path: digest(text.encode()) for path, text in files.items()}))
 
 
 def supervisor():
-    return manifest({name: (ROOT / name).read_text() for name in RESERVED})
+    names = [*ROOT.joinpath("relay").glob("*.py"), ROOT / "relay/freeshift"]
+    return manifest({p.name: p.read_text() for p in names})
 
 
 def valid_name(x):
@@ -105,7 +109,7 @@ def validate(plan):
 
 def baseline(plan):
     files = {}
-    for path in plan["sources"]:
+    for path in paths(plan["sources"], []):
         git = ["git", "-C", str(ROOT)]
         rows = subprocess.check_output(git + ["ls-tree", plan["base_sha"], "--", path]).split()
         require(len(rows) == 4 and rows[0] in (b"100644", b"100755") and rows[1] == b"blob",
@@ -276,6 +280,8 @@ def verify(files, tasks, deadline):
         result = worker(UNIT, ["test*.py"], {})
         if result.returncode or not re.search(rb"Ran [1-9]\d* test", result.stderr):
             return "REGRESSION", None, count
+    expected = sum(len(p.get("cases", [])) for t in tasks for p in t["parts"])
+    require(counts_match(expected, count, 0), "incomplete oracle")
     return "PASS", None, count
 
 
@@ -318,17 +324,58 @@ def restore(lab, plan, report, approval):
         require(patch(base, files) == (lab / "candidate.patch").read_bytes()
                 and digest(patch(base, files)) == report["patch_sha256"], "patch mismatch")
     require(manifest(files) == report["tree"], "source changed")
+    evidence.verify_history(lab, report, files)
     return base, files, i
+
+
+def generate(task, files, cache, args, last, entry, deadline):
+    """Reserve read/write paths before dispatch. Only the supervisor applies the resulting edits."""
+    jobs = [dict(id=i, depends_on=[], write=[p["path"]], read=[])
+            for i, p in enumerate(task["parts"]) if i not in cache]
+
+    def ask(job):
+        k = job["id"]
+        part = task["parts"][k]
+        question = prompt(part, files.get(part["path"], ""), last)
+        answer = complete(args.model, question, deadline)
+        return k, answer, {"path": part["path"], "name": part["name"],
+                           "prompt_sha256": digest(question.encode()),
+                           "answer_sha256": digest(answer.encode())}
+
+    workers = getattr(args, "workers", 1)
+    while jobs:
+        wave = scope.independent(jobs, [], workers)
+        outcomes = {}
+
+        def run_part(job):
+            try:
+                outcomes[job["id"]] = ask(job)
+            except Exception as exc:
+                outcomes[job["id"]] = exc
+
+        threads = [Thread(target=run_part, args=(job,)) for job in wave]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        for job in wave:
+            result = outcomes[job["id"]]
+            if isinstance(result, Exception):
+                raise result
+            k, answer, record = result
+            entry["generated"].append(record)
+            cache[k] = answer
+        jobs = [j for j in jobs if j not in wave]
 
 
 def attempt(args, plan, report, base, files, index, cache):
     lab = args.lab
     task = plan["tasks"][index]
     budget = task["budget"]
-    n = 1 + sum(a["task"] == task["id"] for a in report["attempts"])
+    n = evidence.next_attempt(report["attempts"], task["id"])
     require(n <= budget["max_attempts"], "attempts exhausted")
     start = time.monotonic()
-    deadline = start + budget["timeout_seconds"]
+    deadline = min(start + budget["timeout_seconds"], args.deadline)
     last = report["attempts"][-1]["check"] if n > 1 else ""
     entry = {"task": task["id"], "number": n, "model_sha256": args.sha256,
              "engine": ENGINE, "worker": WORKER, "check": "INFRA", "generated": []}
@@ -338,16 +385,10 @@ def attempt(args, plan, report, base, files, index, cache):
     entry["reused"] = [task["parts"][k]["name"] for k in cache]
     stage = files.copy()
     try:
+        generate(task, files, cache, args, last, entry, deadline)
         for k, part in enumerate(task["parts"]):
             path, symbol = part["path"], part["name"]
             before = stage.get(path, "")
-            if k not in cache:
-                question = prompt(part, before, last)
-                answer = complete(args.model, question, deadline)
-                entry["generated"].append({"path": path, "name": symbol,
-                                           "prompt_sha256": digest(question.encode()),
-                                           "answer_sha256": digest(answer.encode())})
-                cache[k] = answer
             try:
                 stage[path] = source_block(before, part, cache[k])
             except (SyntaxError, ValueError, RecursionError):
@@ -362,13 +403,14 @@ def attempt(args, plan, report, base, files, index, cache):
                 if symbol is None or symbol == part["name"]:
                     cache.pop(k, None)
             return False
+        changed = [p for p in stage if stage[p] != files.get(p)]
+        require(scope.permitted(changed, [p["path"] for p in task["parts"]], RESERVED),
+                "unauthorized changes")
         changes = patch(base, stage)
         require(changes and len(changes) <= 256000, "oversize or empty patch")
         snapshot = lab / ("snapshot-" + str(index + 1))
         snapshot.mkdir(mode=0o700)
         materialize(snapshot, stage)
-        atomic(lab / (task["id"] + ".patch"), changes)
-        atomic(lab / "candidate.patch", changes)
         report["completed"].append(report["pending"].pop(0))
         report.update(tree=manifest(stage), patch_sha256=digest(changes), id=report["pending"][0],
                       files=sorted(p for p in stage if stage[p] != base.get(p)),
@@ -379,17 +421,37 @@ def attempt(args, plan, report, base, files, index, cache):
         entry["check"] = "TIMEOUT"
         return False
     finally:
-        if report["status"] == "running":
-            report["status"] = "retry" if n < budget["max_attempts"] else "blocked"
         entry["seconds"] = round(time.monotonic() - start, 2)
-        atomic(lab / "report.json", encode(report))
+        if entry["check"] == "PASS":
+            evidence.prepare_commit(lab, report, stage, changes, files,
+                                    [part["path"] for part in task["parts"]], RESERVED)
+            evidence.finish(lab, report["plan"], report["supervisor"])
+        else:
+            error = entry["check"].split("_")[0]
+            entry["diagnostic"] = safe_diagnostic(error, entry.get("failed"), 1)
+            action = strategy(error, n)
+            report["status"] = ("retry" if action == "repair" and n < budget["max_attempts"]
+                                else "paused" if action == "pause" else "blocked")
+            atomic(lab / "report.json", encode(report))
         print(task["id"], n, entry["check"], entry.get("failed", ""), entry["seconds"], flush=True)
 
 
 def run(args):
     lab = args.lab
     plan = read_json(lab / "plan.json")
+    require(digest(encode(plan)) == args.approve, "approval mismatch")
+    evidence.finish(lab, args.approve, supervisor())
     report = read_json(lab / "report.json")
+    if getattr(args, "auto", None):
+        eligible = list(inventory(args.auto))
+        chosen, reason = select(eligible, [read_json(p) for p in args.calibration], args.memory, 4096)
+        require(chosen, reason)
+        print(chosen["id"], reason)
+        args.model, args.sha256 = args.auto / chosen["filename"], chosen["sha256"]
+    require(args.model and args.sha256, "provide pinned weights or use --auto")
+    args.deadline = time.monotonic() + getattr(args, "seconds", 86400)
+    limit = getattr(args, "attempts", 192)
+    used = 0
     cache = {}
     while True:
         base, files, index = restore(lab, plan, report, args.approve)
@@ -398,13 +460,25 @@ def run(args):
             require(report["status"] == "waiting", "bad human review state")
             print("Waiting for human review:", task["id"])
             return 0
+        if report["status"] in ("running", "paused"):
+            require(report["attempts"][-1]["check"] == "INFRA", "manual recovery required")
+            # Only discard unfinished material under a new name. Preserve evidence for inspection.
+            snapshot = lab / ("snapshot-" + str(index + 1))
+            if snapshot.exists():
+                snapshot.rename(lab / ("interrupted-" + str(time.time_ns())))
+            report["attempts"][-1]["number"] = 0
+            report["status"] = "retry"
         require(report["status"] in ("prepared", "retry"), "not runnable: " + report["status"])
         require(weights(args.model) == args.sha256 and
                 all(a["model_sha256"] == args.sha256 for a in report["attempts"]), "model SHA mismatch")
+        if not available(used, limit, time.monotonic(), args.deadline):
+            print("Turn limit reached. Resume with the same plan.")
+            return 2
+        used += 1
         accepted = attempt(args, plan, report, base, files, index, cache)
         if accepted:
             cache.clear()
-        if report["status"] == "blocked" or args.step:
+        if report["status"] in ("blocked", "paused") or args.step:
             return int(not accepted)
 
 
@@ -419,8 +493,15 @@ def main():
         cmd.add_argument("--lab", type=Path, required=True)
     execute.add_argument("--budget", choices=["0"], required=True)
     execute.add_argument("--approve", required=True)
-    execute.add_argument("--model", type=Path, required=True)
-    execute.add_argument("--sha256", required=True)
+    mode = execute.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--model", type=Path)
+    mode.add_argument("--auto", type=Path, help="directory with pinned local GGUF weights")
+    execute.add_argument("--sha256")
+    execute.add_argument("--memory", type=int, default=2800, help="MiB per worker")
+    execute.add_argument("--calibration", type=Path, action="append", default=[])
+    execute.add_argument("--workers", type=int, choices=(1, 2), default=1)
+    execute.add_argument("--attempts", type=int, default=192, help="turn cap across all workers")
+    execute.add_argument("--seconds", type=int, default=86400, help="turn wall time cap")
     execute.add_argument("--step", action="store_true", help="stop after one attempt")
     args = parser.parse_args()
     args.lab = args.lab.resolve()

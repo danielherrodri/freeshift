@@ -39,6 +39,8 @@ def container(image, entry, args, mounts, deadline):
     for source, dest in mounts.items():
         require(":" not in str(source), "invalid bind path")
         cmd.extend(["-v", f"{source.resolve(strict=True)}:{dest}:ro"])
+    if image not in {ENGINE, WORKER}:
+        raise ValueError("unapproved offline image")
     remaining = deadline - time.monotonic()
     if remaining <= 0:
         raise TimeoutError
@@ -174,7 +176,14 @@ def judge(candidate, deadline, checks=()):
         if cycle.returncode != 1 or b"dependency cycle" not in cycle.stdout:
             return "QUEUE-CYCLE"
     mounts = {candidate / "tests": "/work/tests", candidate / "relay": "/work/relay"}
-    for name in ("self-plan.json", "self-batch.json"):
+    for name in ("install.sh", "docker/Dockerfile.worker", "README.md", "README.es.md",
+                 "bench/run.py", "bench/fixtures/cases.json", "docs/self-improvement.md",
+                 "docs/architect.md", "docs/privacy.md", "docs/benchmark.md",
+                 "docs/release-checklist.md", "docs/plan.md", "docs/models.md"):
+        fixture = candidate / name
+        if fixture.is_file() and not fixture.is_symlink() and not fixture.parent.is_symlink():
+            mounts[fixture] = "/work/" + name
+    for name in ("self-plan.json", "self-batch.json", "plan/three.json", "self-development.json"):
         example = candidate / "examples" / name
         if example.is_file() and not example.is_symlink() and not example.parent.is_symlink():
             mounts[example] = "/work/examples/" + name

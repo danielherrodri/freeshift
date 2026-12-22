@@ -63,7 +63,12 @@ def now() -> str:
 
 def load_queue() -> dict:
     try:
-        data = json.loads(QUEUE.read_text(encoding="utf-8"))
+        def unique(pairs):
+            result = dict(pairs)
+            if len(result) != len(pairs):
+                sys.exit("duplicate queue field")
+            return result
+        data = json.loads(QUEUE.read_text(encoding="utf-8"), object_pairs_hook=unique)
     except FileNotFoundError:
         sys.exit(f"queue not found: {QUEUE}")
     except json.JSONDecodeError as exc:
@@ -115,14 +120,14 @@ def cmd_validate(_args) -> int:
         print("ERROR invalid queue or defaults")
         return 1
     if "contracts_version" in data:
-        if _args.legacy:
+        if getattr(_args, "legacy", False):
             print("ERROR protected plan: use freeshift run --budget 0")
             return 1
         from plan import compile_plan
         try:
             normalized = []
             for task in data["tasks"]:
-                if not isinstance(task, dict):
+                if not isinstance(task, dict) or ("max_attempts" in task and type(task["max_attempts"]) is not int):
                     raise ValueError("expected task object")
                 normalized.append({k: v for k, v in task.items()
                                    if k not in {"spec", "verify_cmd", "max_attempts"}})
@@ -376,6 +381,17 @@ def main() -> int:
     sub.add_parser("recover")
     sub.add_parser("reset")
     args = p.parse_args()
+    if args.cmd != "validate" and QUEUE.is_file():
+        data = load_queue()
+        if isinstance(data, dict) and "contracts_version" in data:
+            import io
+            with contextlib.redirect_stdout(io.StringIO()) as errors:
+                invalid = cmd_validate(args)
+            if invalid:
+                print(errors.getvalue(), file=sys.stderr)
+                return 1
+            if args.cmd in {"mark", "unblock", "recover", "reset"}:
+                sys.exit("protected queue requires an external approval record")
     return globals()[f"cmd_{args.cmd}"](args)
 
 

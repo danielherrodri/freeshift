@@ -76,3 +76,20 @@ class Compat(unittest.TestCase):
         self.write(*(dict(id=str(n), depends_on=[str(n-1)] if n else []) for n in range(1600, -1, -1)))
         self.queue("validate")
         self.assertEqual(self.queue("next"), "0")
+
+def ready(tasks):
+    fixture = Compat()
+    fixture.setUp()
+    try:
+        fixture.write(*tasks)
+        fixture.queue("validate")
+        return fixture.queue("ready")
+    finally:
+        fixture.doCleanups()
+
+
+class TestF01(unittest.TestCase):
+
+    def test_ready(self):
+        self.assertEqual(ready([{'id': 'A', 'host': True}, {'id': 'B', 'depends_on': ['A']}]), '')
+        self.assertEqual(ready([{'id': 'X', 'pool': 'qa'}, {'id': 'Y', 'pool': 'core'}]), 'X qa\nY core')

@@ -8,6 +8,11 @@
 # It then also starts itself as "watchdog.sh --worker TASK" for each task;
 # that form is internal, do not call it by hand.
 # shellcheck shell=bash
+# Protected runs never source the legacy environment or load its network settings.
+if [[ "${1:-}" == "--offline" ]]; then
+  shift
+  exec python3 -E -s "$(dirname "${BASH_SOURCE[0]}")/develop.py" "$@"
+fi
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
 ROOT="$(repo_root)"                       # a worker's own clone in --worker mode

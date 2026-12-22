@@ -1,0 +1,75 @@
+{
+  "contracts_version": 1,
+  "base_sha": "48242aef78072f9b66c8031984a956ed12c225d9",
+  "objective": "Protect human reviews and reject empty instructions in FreeShift queues.",
+  "constraints": [
+    "Use the existing state_of(status, d) function."
+  ],
+  "tasks": [
+    {
+      "id": "GATE01",
+      "title": "Require completed human gates",
+      "prompt": "Return one Python boolean expression for dependency ID d. True if state_of(status, d) equals 'done'. Also True if state_of(status, d) equals 'skipped' AND tasks[d]['host'] is False. False for every other case. Parenthesize the expression. Do not include for, all, return or assignments.",
+      "depends_on": [],
+      "read": [
+        "relay/queue.py"
+      ],
+      "write": [
+        "relay/queue.py"
+      ],
+      "acceptance": [
+        "HOST-GATE",
+        "QUEUE-ORDER",
+        "QUEUE-CYCLE"
+      ],
+      "verify_profile": "python-queue",
+      "budget": {
+        "max_attempts": 2,
+        "timeout_seconds": 180
+      },
+      "edit": {
+        "before": "state_of(status, d) in (\"done\", \"skipped\")",
+        "count": 2
+      }
+    },
+    {
+      "id": "TEXT02",
+      "title": "Reject blank prompts without a spec",
+      "prompt": "Return a single Python expression. Use short-circuit evaluation. Start with t.get('spec') or, followed by a parenthesized conjunction of isinstance(t.get('prompt'), str) and t.get('prompt').strip(). No if, assignment or return.",
+      "depends_on": [
+        "GATE01"
+      ],
+      "read": [
+        "relay/queue.py"
+      ],
+      "write": [
+        "relay/queue.py"
+      ],
+      "acceptance": [
+        "HOST-GATE",
+        "QUEUE-ORDER",
+        "QUEUE-CYCLE",
+        "NONBLANK-PROMPT"
+      ],
+      "verify_profile": "python-queue",
+      "budget": {
+        "max_attempts": 2,
+        "timeout_seconds": 180
+      },
+      "edit": {
+        "before": "t.get(\"prompt\") or t.get(\"spec\")",
+        "count": 1,
+        "include_anchor": false
+      }
+    },
+    {
+      "id": "REVIEW",
+      "host": true,
+      "title": "Inspect the cumulative patch and independent evidence",
+      "depends_on": [
+        "TEXT02"
+      ],
+      "prompt": "Check the two queue changes and the report. Do not publish automatically."
+    }
+  ]
+}
