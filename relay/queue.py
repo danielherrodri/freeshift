@@ -27,8 +27,10 @@ import datetime as dt
 import fcntl
 import json
 import os
+import re
 import sys
 from pathlib import Path
+from graphlib import CycleError, TopologicalSorter
 
 HERE = Path(__file__).resolve().parent
 QUEUE = Path(os.environ.get("RELAY_QUEUE", HERE / "TASKS_QUEUE.json"))
@@ -109,53 +111,81 @@ def spec_path(spec_id: str) -> Path:
 # --------------------------------------------------------------------------
 def cmd_validate(_args) -> int:
     data = load_queue()
+    if not isinstance(data, dict) or not isinstance(data.get("defaults", {}), dict):
+        print("ERROR invalid queue or defaults")
+        return 1
+    if "contracts_version" in data:
+        if _args.legacy:
+            print("ERROR protected plan: use freeshift run --budget 0")
+            return 1
+        from plan import compile_plan
+        try:
+            normalized = []
+            for task in data["tasks"]:
+                if not isinstance(task, dict):
+                    raise ValueError("expected task object")
+                normalized.append({k: v for k, v in task.items()
+                                   if k not in {"spec", "verify_cmd", "max_attempts"}})
+            rebuilt, specs = compile_plan(dict(data, tasks=normalized))
+            if rebuilt != data or any(spec_path(k).read_text(encoding="utf-8") != v
+                                      for k, v in specs.items()):
+                raise ValueError("compiled queue or spec differs from contract")
+        except (KeyError, OSError, TypeError, ValueError) as exc:
+            print("ERROR", exc)
+            return 1
     errors: list[str] = []
     seen: set[str] = set()
     raw_tasks = data.get("tasks")
     if not isinstance(raw_tasks, list) or not raw_tasks:
         errors.append("'tasks' must be a non-empty list")
         raw_tasks = []
-    for i, t in enumerate(raw_tasks):
+    tasks = {}
+    for i, raw in enumerate(raw_tasks):
+        if not isinstance(raw, dict):
+            errors.append(f"task #{i} must be an object")
+            continue
+        t = {**DEFAULTS, **data.get("defaults", {}), **raw}
         tid = t.get("id")
-        if not tid:
-            errors.append(f"task #{i} has no id")
+        if not isinstance(tid, str) or not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]*", tid):
+            errors.append(f"task #{i} has no id or unsafe id")
             continue
         if tid in seen:
             errors.append(f"{tid}: duplicate id")
         seen.add(tid)
-        if not t.get("title"):
+        if not isinstance(t.get("title"), str) or not t["title"].strip():
             errors.append(f"{tid}: missing title")
-        if not (t.get("prompt") or t.get("spec")):
+        prompt = t.get("prompt")
+        if not (t.get("spec") or (isinstance(prompt, str) and prompt.strip())):
             errors.append(f"{tid}: needs 'prompt' or 'spec'")
-        if t.get("spec") and not spec_path(t["spec"]).is_file():
-            errors.append(f"{tid}: spec file {spec_path(t['spec'])} not found")
-    tasks = tasks_by_id(data)
-    for tid, t in tasks.items():
-        if not t["host"] and not t["verify_cmd"]:
+        if prompt is not None and not isinstance(prompt, str):
+            errors.append(f"{tid}: invalid prompt")
+        spec = t.get("spec")
+        if spec:
+            if not isinstance(spec, str) or not spec_path(spec).resolve().is_relative_to(SPECS.resolve()):
+                errors.append(f"{tid}: invalid spec")
+            elif not spec_path(spec).is_file():
+                errors.append(f"{tid}: spec file {spec_path(spec)} not found")
+        if type(t["host"]) is not bool:
+            errors.append(f"{tid}: host must be boolean")
+        if not t["host"] and (not isinstance(t["verify_cmd"], str) or not t["verify_cmd"].strip()):
             errors.append(f"{tid}: no verify_cmd (set one in the task or in defaults)")
+        if t["max_attempts"] is not None and (type(t["max_attempts"]) is not int or t["max_attempts"] <= 0):
+            errors.append(f"{tid}: invalid max_attempts")
+        if not isinstance(t["depends_on"], list) or not all(isinstance(d, str) for d in t["depends_on"]):
+            errors.append(f"{tid}: invalid depends_on")
+            continue
+        tasks[tid] = t
+    for tid, t in tasks.items():
         for dep in t["depends_on"]:
             if dep not in tasks:
                 errors.append(f"{tid}: depends on unknown task {dep}")
-    # cycle check (DFS)
-    color: dict[str, int] = {}
-
-    def visit(n: str, path: list[str]) -> None:
-        color[n] = 1
-        for d in tasks[n]["depends_on"]:
-            if d not in tasks:
-                continue
-            if color.get(d) == 1:
-                errors.append("dependency cycle: " + " -> ".join(path + [d]))
-            elif color.get(d) is None:
-                visit(d, path + [d])
-        color[n] = 2
-
-    for n in tasks:
-        if color.get(n) is None:
-            visit(n, [n])
+    try:
+        TopologicalSorter({k: t["depends_on"] for k, t in tasks.items()}).prepare()
+    except CycleError as exc:
+        errors.append("dependency cycle: " + " -> ".join(exc.args[1]))
     for e in errors:
         print("ERROR", e)
-    specs = len({t["spec"] for t in tasks.values() if t.get("spec")})
+    specs = len({t["spec"] for t in tasks.values() if isinstance(t.get("spec"), str)})
     print(f"{len(tasks)} tasks, {specs} specs, {len(errors)} errors")
     return 1 if errors else 0
 
@@ -174,24 +204,26 @@ def cmd_summary(_args) -> int:
     return 0
 
 
-def next_task(tasks: dict, status: dict) -> str | None:
-    for tid, t in tasks.items():
-        if t["host"] or state_of(status, tid) != "pending":
-            continue
-        if all(state_of(status, d) in ("done", "skipped") for d in t["depends_on"]):
-            return tid
-    return None
-
-
 def ready_tasks(tasks: dict, status: dict) -> list[str]:
-    """Every pending, non-host task whose dependencies are all done or skipped."""
-    out = []
-    for tid, t in tasks.items():
-        if t["host"] or state_of(status, tid) != "pending":
+    """Resolve prerequisites once, then preserve the author's queue order."""
+    graph = {tid: task["depends_on"] for tid, task in tasks.items()}
+    satisfied = set()
+    ready = set()
+    for tid in TopologicalSorter(graph).static_order():
+        if tid not in tasks or not all(dep in satisfied for dep in graph[tid]):
             continue
-        if all(state_of(status, d) in ("done", "skipped") for d in t["depends_on"]):
-            out.append(tid)
-    return out
+        state = state_of(status, tid)
+        host = tasks[tid]["host"]
+        # A skipped worker cannot bypass an unfinished human ancestor.
+        if state == "done" or (state == "skipped" and not host):
+            satisfied.add(tid)
+        elif not host and state == "pending":
+            ready.add(tid)
+    return [tid for tid in tasks if tid in ready]
+
+
+def next_task(tasks: dict, status: dict) -> str | None:
+    return next(iter(ready_tasks(tasks, status)), None)
 
 
 def cmd_ready(_args) -> int:
@@ -329,7 +361,7 @@ def cmd_reset(_args) -> int:
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
-    sub.add_parser("validate")
+    sub.add_parser("validate").add_argument("--legacy", action="store_true")
     sub.add_parser("summary")
     sub.add_parser("next")
     sub.add_parser("ready")

@@ -22,10 +22,11 @@ new_project() {
 P1="$(new_project p1)"
 mkdir -p "$P1/src"
 (cd "$P1/src" && bash "$ROOT/install.sh" >"$WORK/out1.txt")
-for f in watchdog.sh lib.sh queue.py bootstrap.sh doctor.sh publish.sh notify.sh \
+for f in watchdog.sh lib.sh queue.py freeshift offline.py plan.py bootstrap.sh doctor.sh publish.sh notify.sh \
          models.conf relay.env TASKS_QUEUE.json specs/SPEC-01.md Dockerfile.worker; do
   [[ -e "$P1/ops/relay/$f" ]] || fail "missing ops/relay/$f"
 done
+[[ -x "$P1/ops/relay/freeshift" ]] || fail "freeshift is not executable"
 [[ -x "$P1/ops/relay/watchdog.sh" ]] || fail "watchdog.sh is not executable"
 [[ ! -e "$P1/src/ops" ]] || fail "installed under the subfolder, not the repo root"
 grep -q "bootstrap.sh" "$WORK/out1.txt" || fail "next steps not printed"
@@ -86,5 +87,14 @@ P4="$(new_project p4)"
 (cd "$P4" && bash <"$ROOT/install.sh" >/dev/null)
 [[ -f "$P4/ops/relay/watchdog.sh" ]] || fail "piped install failed"
 pass "curl | bash form"
+
+# 8. Earlier releases predate the offline CLI.
+P5="$(new_project p5)"
+mkdir -p "$WORK/legacy/relay"
+cp "$ROOT"/relay/{watchdog.sh,models.conf.example,relay.env.example} "$WORK/legacy/relay/"
+cp -R "$ROOT/docker" "$WORK/legacy/"
+(cd "$P5" && FREESHIFT_SRC="$WORK/legacy" bash "$ROOT/install.sh" --no-examples >/dev/null)
+[[ -x "$P5/ops/relay/watchdog.sh" ]] || fail "legacy release failed"
+pass "install without offline CLI"
 
 echo "all install checks passed"

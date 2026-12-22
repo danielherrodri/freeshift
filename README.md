@@ -12,6 +12,10 @@ pass. In the morning you review one branch and merge what you like.
 
 [Español](README.es.md)
 
+**Offline pilot (source checkout).** [Let a local model fix two FreeShift queue bugs and stop for review](docs/offline.md). No model API, no container network, no automatic publication. Human dependencies now require `done`, including indirect dependencies.
+
+**Multi-file development.** [Run FreeShift's F19 reporting feature with a local model](docs/report.md). The worker builds Python functions and tests in a private lab, verifies them against independent cases and stops for review.
+
 ![How freeshift works: you write a queue in the evening; overnight an agent in a Docker sandbox codes each task and your tests decide; a pass becomes one commit on relay/v1, a fail is discarded and the next model tries; in the morning you review and merge.](docs/freeshift-flow.svg)
 
 ## Why another agent runner?

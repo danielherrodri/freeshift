@@ -78,6 +78,7 @@ main() {
     cp "$f" "$dest/$name"
   done
   chmod +x "$dest"/*.sh
+  if [[ -f "$src/relay/freeshift" ]]; then chmod +x "$dest/freeshift"; fi
 
   # Your files: created once, never overwritten.
   [[ -f "$dest/models.conf" ]] || cp "$src/relay/models.conf.example" "$dest/models.conf"

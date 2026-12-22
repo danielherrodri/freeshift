@@ -1,0 +1,36 @@
+{
+  "contracts_version": 1,
+  "base_sha": "48242aef78072f9b66c8031984a956ed12c225d9",
+  "objective": "Ensure skipping a human review never authorizes a worker.",
+  "constraints": [
+    "Use the existing state_of(status, d) function."
+  ],
+  "tasks": [
+    {
+      "id": "GATE01",
+      "title": "Require completed human gates",
+      "prompt": "Return one Python boolean expression for dependency ID d. True if state_of(status, d) equals 'done'. Also True if state_of(status, d) equals 'skipped' AND tasks[d]['host'] is False. False for every other case. Parenthesize the expression. Do not include for, all, return or assignments.",
+      "depends_on": [],
+      "read": [
+        "relay/queue.py"
+      ],
+      "write": [
+        "relay/queue.py"
+      ],
+      "acceptance": [
+        "HOST-GATE",
+        "QUEUE-ORDER",
+        "QUEUE-CYCLE"
+      ],
+      "verify_profile": "python-queue",
+      "budget": {
+        "max_attempts": 2,
+        "timeout_seconds": 180
+      },
+      "edit": {
+        "before": "state_of(status, d) in (\"done\", \"skipped\")",
+        "count": 2
+      }
+    }
+  ]
+}

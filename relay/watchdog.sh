@@ -29,13 +29,13 @@ if [[ -z "$WORKER_TID" ]]; then
   guard_clone
   sanitize_git "$(clone_root)"  # a crashed earlier run may have left planted hooks
   sandbox_cleanup   # containers left by a crashed or killed earlier run
-  queue validate >/dev/null || { queue validate; die "queue is invalid"; }
 
   # Freeze the queue and specs for this run, outside the agent's reach.
   rm -rf "$STATE_DIR/run"; mkdir -p "$STATE_DIR/run"
   cp "$RELAY_QUEUE" "$STATE_DIR/run/TASKS_QUEUE.json"
   if [[ -d "$RELAY_SPECS_DIR" ]]; then cp -R "$RELAY_SPECS_DIR" "$STATE_DIR/run/specs"; fi
   export RELAY_QUEUE="$STATE_DIR/run/TASKS_QUEUE.json" RELAY_SPECS_DIR="$STATE_DIR/run/specs" RELAY_STATE_DIR="$STATE_DIR"
+  queue validate --legacy >/dev/null || { queue validate --legacy; die "queue is invalid"; }
   queue recover >/dev/null
 else
   # Worker mode: the main watchdog already froze the queue; use its copy and
