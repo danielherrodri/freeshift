@@ -13,6 +13,12 @@ te sirva.
 
 [English](README.md)
 
+**Piloto local desde el repositorio.** [Prueba dos correcciones en cadena con un modelo local](docs/offline.es.md). El modelo trabaja sin red ni API de pago. El resultado es un parche para revisión. Una tarea humana requiere `done` incluso si se omite una dependencia intermedia.
+
+**Desarrollo en varios archivos.** [Ejecuta F19, la tarea de informes de FreeShift](docs/report.md#ejecutar-f19). Un modelo local escribe funciones y pruebas en un laboratorio privado. FreeShift verifica el resultado con casos independientes y espera la revisión humana.
+
+**Autodesarrollo local.** [Reconstruye 18 funciones de FreeShift y sus pruebas](docs/self-improvement.md#ejecutar-la-cola-local) con pesos verificados, reanudación y revisión local.
+
 ![Cómo funciona freeshift: en la tarde escribes una cola; de noche un agente en un sandbox de Docker programa cada tarea y tus pruebas deciden; si pasan queda un commit en relay/v1, si fallan se descarta y prueba el siguiente modelo; en la mañana revisas y fusionas.](docs/freeshift-flow.svg)
 
 ## ¿Por qué otro ejecutor de agentes?

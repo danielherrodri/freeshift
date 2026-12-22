@@ -137,13 +137,19 @@ for _ in $(seq 1 50); do
   [[ "$(grep -c 'worker started' "$WORK/run4.log" 2>/dev/null)" == 2 ]] && break
   sleep 0.2
 done
+# Observe only sessions created by this watchdog, including their grandchildren.
+# A shared host can have unrelated "sleep 60" commands.
+mapfile -t sessions < <(pgrep -P "$wd" -f -- '--worker S0[12]$')
+[[ ${#sessions[@]} -eq 2 ]] || { kill -TERM "$wd"; fail "expected two worker sessions"; }
 sleep 1
 kill -TERM "$wd"; rc=0; wait "$wd" || rc=$?
 [[ $rc -eq 130 ]] || { cat "$WORK/run4.log"; fail "watchdog exit $rc after TERM"; }
 sleep 1
-if pgrep -f "FAKE_SLEEP_S0|$R4/ops/relay/state/workers" >/dev/null || pgrep -f "sleep 60" >/dev/null; then
-  fail "workers still running after the watchdog stopped"
-fi
+for sid in "${sessions[@]}"; do
+  if ps -eo sid=,stat= | awk -v sid="$sid" '$1 == sid && $2 !~ /^Z/ { live=1 } END { exit !live }'; then
+    fail "worker processes still running in session $sid after the watchdog stopped"
+  fi
+done
 [[ "$(summary "$R4")" == "pending=2 running=0 done=0 blocked=0 skipped=0" ]] || fail "tasks not left pending: $(summary "$R4")"
 [[ -z "$(ls -A "$R4/ops/relay/state/workers" 2>/dev/null)" ]] || fail "worker clones left after stop"
 pass "stopping the watchdog stops every worker; tasks stay pending"

@@ -1,0 +1,1193 @@
+{
+  "base_sha": "593e5e4a8a7ad4917bc6e3cbd13397674d30cb75",
+  "objective": "Rebuild the reviewed FreeShift policy functions and their unit tests on the pre-integration base. Keep operational gates separate.",
+  "sources": [
+    "tests/test_f19.py",
+    "relay/report.py"
+  ],
+  "tasks": [
+    {
+      "budget": {
+        "max_attempts": 2,
+        "timeout_seconds": 180
+      },
+      "depends_on": [],
+      "id": "F02",
+      "parts": [
+        {
+          "cases": [
+            {
+              "args": [
+                1,
+                1
+              ],
+              "expected": true
+            },
+            {
+              "args": [
+                0,
+                1
+              ],
+              "expected": false
+            },
+            {
+              "args": [
+                1,
+                0
+              ],
+              "expected": false
+            },
+            {
+              "args": [
+                3,
+                1200
+              ],
+              "expected": true
+            },
+            {
+              "args": [
+                4,
+                50
+              ],
+              "expected": false
+            },
+            {
+              "args": [
+                1,
+                1201
+              ],
+              "expected": false
+            }
+          ],
+          "name": "within_bounds",
+          "operation": "add",
+          "path": "relay/contracts.py",
+          "prompt": "Use signature within_bounds(attempts, seconds). Inputs are integers. Return a bool whether attempts is in 1 through 3 inclusive AND seconds is in 1 through 1200 inclusive."
+        },
+        {
+          "module": "contracts",
+          "name": "TestF02",
+          "operation": "add",
+          "path": "tests/test_f02.py",
+          "prompt": "Write two tests. Use contracts.within_bounds(attempts, seconds). Assert contracts.within_bounds(2,10) is True, contracts.within_bounds(4,1201) is False."
+        }
+      ],
+      "title": "Validar contratos sin romper colas antiguas"
+    },
+    {
+      "budget": {
+        "max_attempts": 2,
+        "timeout_seconds": 180
+      },
+      "depends_on": [
+        "F02"
+      ],
+      "id": "F03",
+      "parts": [
+        {
+          "cases": [
+            {
+              "args": [
+                [
+                  "X",
+                  "A",
+                  "X",
+                  "B"
+                ],
+                [
+                  "A"
+                ]
+              ],
+              "expected": [
+                "B",
+                "X"
+              ]
+            },
+            {
+              "args": [
+                [],
+                []
+              ],
+              "expected": []
+            },
+            {
+              "args": [
+                [
+                  "a"
+                ],
+                [
+                  "a"
+                ]
+              ],
+              "expected": []
+            }
+          ],
+          "name": "missing_refs",
+          "operation": "add",
+          "path": "relay/contracts.py",
+          "prompt": "Use signature missing_refs(dependencies, ids). Return a sorted list of unique dependency strings not found in the list ids."
+        },
+        {
+          "module": "contracts",
+          "name": "TestF03",
+          "operation": "add",
+          "path": "tests/test_f03.py",
+          "prompt": "Write two tests. Use contracts.missing_refs(dependencies, ids). Dependencies ['a','b'] with ids ['b'] yield ['a']. Empty lists yield []."
+        }
+      ],
+      "title": "Compilar el plan de la IA en una cola"
+    },
+    {
+      "budget": {
+        "max_attempts": 2,
+        "timeout_seconds": 180
+      },
+      "depends_on": [
+        "F03"
+      ],
+      "id": "F04",
+      "parts": [
+        {
+          "cases": [
+            {
+              "args": [
+                {
+                  "a": 1,
+                  "b": 2
+                }
+              ],
+              "expected": [
+                "b"
+              ]
+            },
+            {
+              "args": [
+                {}
+              ],
+              "expected": []
+            },
+            {
+              "args": [
+                {
+                  "x": 2,
+                  "z": 3
+                }
+              ],
+              "expected": [
+                "x",
+                "z"
+              ]
+            }
+          ],
+          "name": "repeated",
+          "operation": "add",
+          "path": "relay/contracts.py",
+          "prompt": "Use signature repeated(counts). For a dictionary of path to integer count return sorted list of keys with count greater than one."
+        },
+        {
+          "module": "contracts",
+          "name": "TestF04",
+          "operation": "add",
+          "path": "tests/test_f04.py",
+          "prompt": "Write two tests. Use contracts.repeated(counts). Check contracts.repeated({'a':1,'b':2}) returns ['b'], contracts.repeated({}) returns []."
+        }
+      ],
+      "title": "Inspeccionar y aprobar antes de ejecutar"
+    },
+    {
+      "budget": {
+        "max_attempts": 2,
+        "timeout_seconds": 180
+      },
+      "depends_on": [
+        "F04"
+      ],
+      "id": "F05",
+      "parts": [
+        {
+          "cases": [
+            {
+              "args": [
+                "public",
+                "public"
+              ],
+              "expected": "public"
+            },
+            {
+              "args": [
+                "public",
+                null
+              ],
+              "expected": "private"
+            },
+            {
+              "args": [
+                "private",
+                "public"
+              ],
+              "expected": "private"
+            },
+            {
+              "args": [
+                "other",
+                "public"
+              ],
+              "expected": "private"
+            }
+          ],
+          "name": "classification",
+          "operation": "add",
+          "path": "relay/privacy.py",
+          "prompt": "Use signature classification(project, task). Return \"public\" only if both inputs equal \"public\", otherwise return \"private\"."
+        },
+        {
+          "module": "privacy",
+          "name": "TestF05",
+          "operation": "add",
+          "path": "tests/test_f05.py",
+          "prompt": "Check privacy.classification('public','public') returns 'public'. Check privacy.classification('private','public') returns 'private'."
+        }
+      ],
+      "title": "Definir política de datos y proveedores"
+    },
+    {
+      "budget": {
+        "max_attempts": 2,
+        "timeout_seconds": 180
+      },
+      "depends_on": [
+        "F05"
+      ],
+      "id": "F06",
+      "parts": [
+        {
+          "cases": [
+            {
+              "args": [
+                [
+                  "x",
+                  "y"
+                ],
+                [
+                  "a",
+                  "y"
+                ]
+              ],
+              "expected": [
+                "a",
+                "x",
+                "y"
+              ]
+            },
+            {
+              "args": [
+                [],
+                []
+              ],
+              "expected": []
+            }
+          ],
+          "name": "paths",
+          "operation": "add",
+          "path": "relay/context.py",
+          "prompt": "Use signature paths(read, write). Given two lists of paths return sorted unique paths from their union."
+        },
+        {
+          "module": "context",
+          "name": "TestF06",
+          "operation": "add",
+          "path": "tests/test_f06.py",
+          "prompt": "Use self.assertEqual. context.paths(['a'],['b']) returns ['a','b']. context.paths([],[]) returns []."
+        }
+      ],
+      "title": "Construir contexto mínimo de lectura"
+    },
+    {
+      "budget": {
+        "max_attempts": 2,
+        "timeout_seconds": 180
+      },
+      "depends_on": [
+        "F06"
+      ],
+      "id": "F07",
+      "parts": [
+        {
+          "cases": [
+            {
+              "args": [
+                [
+                  "lo"
+                ],
+                [
+                  "/src:/work:ro"
+                ]
+              ],
+              "expected": true
+            },
+            {
+              "args": [
+                [
+                  "lo",
+                  "eth0"
+                ],
+                []
+              ],
+              "expected": false
+            },
+            {
+              "args": [
+                [
+                  "lo"
+                ],
+                [
+                  "/docker.sock:ro"
+                ]
+              ],
+              "expected": false
+            },
+            {
+              "args": [
+                [
+                  "lo"
+                ],
+                [
+                  "x:rw"
+                ]
+              ],
+              "expected": false
+            }
+          ],
+          "name": "isolated",
+          "operation": "add",
+          "path": "relay/context.py",
+          "prompt": "Use signature isolated(interfaces, mounts). Return bool, True only if interfaces equals [\"lo\"] and every string in mounts ends with \":ro\" and no string contains \"docker.sock\"."
+        },
+        {
+          "module": "context",
+          "name": "TestF07",
+          "operation": "add",
+          "path": "tests/test_f07.py",
+          "prompt": "Write two tests. Use context.isolated(interfaces, mounts). ['lo'] and ['x:ro'] returns True, ['eth0'] and [] returns False."
+        }
+      ],
+      "title": "Aislar modelo y verificación"
+    },
+    {
+      "budget": {
+        "max_attempts": 2,
+        "timeout_seconds": 180
+      },
+      "depends_on": [
+        "F07"
+      ],
+      "id": "F08",
+      "parts": [
+        {
+          "cases": [
+            {
+              "args": [
+                "TEST",
+                "abc",
+                1
+              ],
+              "expected": {
+                "category": "TEST",
+                "code": 1,
+                "test": "abc"
+              }
+            },
+            {
+              "args": [
+                "URL",
+                "abc",
+                1
+              ],
+              "expected": {
+                "category": "UNKNOWN",
+                "code": 1,
+                "test": "abc"
+              }
+            },
+            {
+              "args": [
+                "INFRA",
+                "abc",
+                1
+              ],
+              "expected": {
+                "category": "INFRA",
+                "code": 1,
+                "test": "abc"
+              }
+            }
+          ],
+          "name": "diagnostic",
+          "operation": "add",
+          "path": "relay/redact.py",
+          "prompt": "Use signature diagnostic(category, test, code). Return a dictionary with just keys category, test, code. Keep category only if in [\"TEST\",\"FORMAT\",\"CASE\",\"TIMEOUT\",\"INFRA\",\"MUTATION\",\"REGRESSION\",\"CALL\"] else use \"UNKNOWN\". Keep test and code unchanged."
+        },
+        {
+          "module": "redact",
+          "name": "TestF08",
+          "operation": "add",
+          "path": "tests/test_f08.py",
+          "prompt": "Use self.assertEqual. redact.diagnostic('TEST','unit',1) returns {'category':'TEST','test':'unit','code':1}."
+        }
+      ],
+      "title": "Sanear trazas, errores y reintentos"
+    },
+    {
+      "budget": {
+        "max_attempts": 2,
+        "timeout_seconds": 180
+      },
+      "depends_on": [
+        "F08"
+      ],
+      "id": "F09",
+      "parts": [
+        {
+          "cases": [
+            {
+              "args": [
+                [
+                  "a"
+                ],
+                [
+                  "a"
+                ],
+                []
+              ],
+              "expected": true
+            },
+            {
+              "args": [
+                [
+                  "a",
+                  "b"
+                ],
+                [
+                  "a"
+                ],
+                []
+              ],
+              "expected": false
+            },
+            {
+              "args": [
+                [
+                  "a"
+                ],
+                [
+                  "a"
+                ],
+                [
+                  "a"
+                ]
+              ],
+              "expected": false
+            },
+            {
+              "args": [
+                [],
+                [
+                  "a"
+                ],
+                []
+              ],
+              "expected": false
+            }
+          ],
+          "name": "permitted",
+          "operation": "add",
+          "path": "relay/scope.py",
+          "prompt": "Use signature permitted(changed, allowed, protected). Return True only for a nonempty list changed whose every string is in list allowed and none in list protected. Otherwise False."
+        },
+        {
+          "module": "scope",
+          "name": "TestF09",
+          "operation": "add",
+          "path": "tests/test_f09.py",
+          "prompt": "Write two tests. Use scope.permitted(changed, allowed, protected). ['a'], ['a'], [] should be True, ['b'], ['a'], [] should be False."
+        }
+      ],
+      "title": "Comprobar el alcance del parche"
+    },
+    {
+      "budget": {
+        "max_attempts": 2,
+        "timeout_seconds": 180
+      },
+      "depends_on": [
+        "F09"
+      ],
+      "id": "F10",
+      "parts": [
+        {
+          "cases": [
+            {
+              "args": [
+                1,
+                1,
+                0
+              ],
+              "expected": true
+            },
+            {
+              "args": [
+                0,
+                0,
+                0
+              ],
+              "expected": false
+            },
+            {
+              "args": [
+                3,
+                2,
+                0
+              ],
+              "expected": false
+            },
+            {
+              "args": [
+                1,
+                1,
+                1
+              ],
+              "expected": false
+            }
+          ],
+          "name": "counts_match",
+          "operation": "add",
+          "path": "relay/judge.py",
+          "prompt": "counts_match(expected, executed, failures) first return False if expected <= 0. Then require executed equals expected and failures equals zero. Return a bool."
+        },
+        {
+          "module": "judge",
+          "name": "TestF10",
+          "operation": "add",
+          "path": "tests/test_f10.py",
+          "prompt": "Use self.assertEqual. judge.counts_match(1,1,0) is True. judge.counts_match(0,0,0) is False."
+        }
+      ],
+      "title": "Separar las pruebas de aceptación"
+    },
+    {
+      "budget": {
+        "max_attempts": 2,
+        "timeout_seconds": 180
+      },
+      "depends_on": [
+        "F10"
+      ],
+      "id": "F11",
+      "parts": [
+        {
+          "cases": [
+            {
+              "args": [
+                [],
+                "x"
+              ],
+              "expected": 1
+            },
+            {
+              "args": [
+                [
+                  {
+                    "number": 3,
+                    "task": "a"
+                  },
+                  {
+                    "number": 4,
+                    "task": "b"
+                  }
+                ],
+                "a"
+              ],
+              "expected": 4
+            },
+            {
+              "args": [
+                [
+                  {
+                    "number": 4,
+                    "task": "b"
+                  }
+                ],
+                "a"
+              ],
+              "expected": 1
+            }
+          ],
+          "name": "next_attempt",
+          "operation": "add",
+          "path": "relay/evidence.py",
+          "prompt": "next_attempt(entries, task). Start with n=0 and iterate over entry dicts in list entries. If entry task equals task update n to max of n and entry number. After loop return n plus one."
+        },
+        {
+          "module": "evidence",
+          "name": "TestF11",
+          "operation": "add",
+          "path": "tests/test_f11.py",
+          "prompt": "Use self.assertEqual. Write just test_empty verifying evidence.next_attempt([], 't') equals 1."
+        }
+      ],
+      "title": "Conservar evidencia por intento"
+    },
+    {
+      "budget": {
+        "max_attempts": 2,
+        "timeout_seconds": 180
+      },
+      "depends_on": [
+        "F11"
+      ],
+      "id": "F12",
+      "parts": [
+        {
+          "cases": [
+            {
+              "args": [
+                {
+                  "read": [
+                    "f"
+                  ],
+                  "write": []
+                },
+                {
+                  "read": [
+                    "f"
+                  ],
+                  "write": []
+                }
+              ],
+              "expected": false
+            },
+            {
+              "args": [
+                {
+                  "read": [],
+                  "write": [
+                    "x"
+                  ]
+                },
+                {
+                  "read": [
+                    "x"
+                  ],
+                  "write": []
+                }
+              ],
+              "expected": true
+            },
+            {
+              "args": [
+                {
+                  "read": [
+                    "x"
+                  ],
+                  "write": []
+                },
+                {
+                  "read": [],
+                  "write": [
+                    "x"
+                  ]
+                }
+              ],
+              "expected": true
+            },
+            {
+              "args": [
+                {
+                  "read": [],
+                  "write": [
+                    "x"
+                  ]
+                },
+                {
+                  "read": [],
+                  "write": [
+                    "x"
+                  ]
+                }
+              ],
+              "expected": true
+            },
+            {
+              "args": [
+                {
+                  "read": [],
+                  "write": [
+                    "x"
+                  ]
+                },
+                {
+                  "read": [],
+                  "write": [
+                    "y"
+                  ]
+                }
+              ],
+              "expected": false
+            }
+          ],
+          "name": "conflict",
+          "operation": "add",
+          "path": "relay/scope.py",
+          "prompt": "conflict(a,b) return True if set(a['write']) intersects set(b['write'] + b['read']) or if set(b['write']) intersects set(a['read']). Otherwise return False. Use bool."
+        },
+        {
+          "module": "scope",
+          "name": "TestF12",
+          "operation": "add",
+          "path": "tests/test_f12.py",
+          "prompt": "Use self.assertEqual. scope.conflict({'read':[], 'write':['a']}, {'read':['a'], 'write':[]}) is True."
+        }
+      ],
+      "title": "Gestionar conflictos entre trabajadores"
+    },
+    {
+      "budget": {
+        "max_attempts": 2,
+        "timeout_seconds": 180
+      },
+      "depends_on": [
+        "F12"
+      ],
+      "id": "F13",
+      "parts": [
+        {
+          "cases": [
+            {
+              "args": [
+                "a",
+                "b",
+                "a"
+              ],
+              "expected": "complete"
+            },
+            {
+              "args": [
+                "a",
+                "a",
+                null
+              ],
+              "expected": "retry"
+            },
+            {
+              "args": [
+                "a",
+                "b",
+                null
+              ],
+              "expected": "review"
+            },
+            {
+              "args": [
+                "a",
+                "a",
+                "a"
+              ],
+              "expected": "complete"
+            }
+          ],
+          "name": "reconcile",
+          "operation": "add",
+          "path": "relay/evidence.py",
+          "prompt": "Use signature reconcile(head, base, accepted). Return \"complete\" if accepted is not None and head equals accepted. Otherwise if head equals base return \"retry\", else return \"review\"."
+        },
+        {
+          "module": "evidence",
+          "name": "TestF13",
+          "operation": "add",
+          "path": "tests/test_f13.py",
+          "prompt": "Use self.assertEqual. evidence.reconcile('c','b','c') returns 'complete'. evidence.reconcile('b','b',None) returns 'retry'."
+        }
+      ],
+      "title": "Reanudar con integridad de estado"
+    },
+    {
+      "budget": {
+        "max_attempts": 2,
+        "timeout_seconds": 180
+      },
+      "depends_on": [
+        "F13"
+      ],
+      "id": "F14",
+      "parts": [
+        {
+          "cases": [
+            {
+              "args": [
+                {
+                  "context": 8,
+                  "memory": 2
+                },
+                2,
+                8
+              ],
+              "expected": true
+            },
+            {
+              "args": [
+                {
+                  "context": 8,
+                  "memory": 2
+                },
+                1,
+                4
+              ],
+              "expected": false
+            },
+            {
+              "args": [
+                {
+                  "context": 8,
+                  "memory": 2
+                },
+                4,
+                9
+              ],
+              "expected": false
+            }
+          ],
+          "name": "fits",
+          "operation": "add",
+          "path": "relay/models.py",
+          "prompt": "Use signature fits(model, memory, context). model dict has memory and context integer fields. Return True if model memory requirement is at most memory and model context capacity is at least context, otherwise False."
+        },
+        {
+          "module": "models",
+          "name": "TestF14",
+          "operation": "add",
+          "path": "tests/test_f14.py",
+          "prompt": "Write two tests. Use models.fits(model, memory, context). Check models.fits({'memory':2,'context':8},3,6) returns True and models.fits({'memory':2,'context':8},1,6) returns False."
+        }
+      ],
+      "title": "Inventariar modelos abiertos disponibles"
+    },
+    {
+      "budget": {
+        "max_attempts": 2,
+        "timeout_seconds": 180
+      },
+      "depends_on": [
+        "F14"
+      ],
+      "id": "F15",
+      "parts": [
+        {
+          "cases": [
+            {
+              "args": [
+                [
+                  0,
+                  1,
+                  null
+                ]
+              ],
+              "expected": null
+            },
+            {
+              "args": [
+                [
+                  1,
+                  2
+                ]
+              ],
+              "expected": 3
+            },
+            {
+              "args": [
+                []
+              ],
+              "expected": 0
+            }
+          ],
+          "name": "known_cost",
+          "operation": "add",
+          "path": "relay/metrics.py",
+          "prompt": "Use signature known_cost(costs). Given list of numbers or None return None if any cost is None else the sum."
+        },
+        {
+          "module": "metrics",
+          "name": "TestF15",
+          "operation": "add",
+          "path": "tests/test_f15.py",
+          "prompt": "Write two tests. Use metrics.known_cost(costs). Check metrics.known_cost([1,None]) returns None and metrics.known_cost([2,1]) returns 3."
+        }
+      ],
+      "title": "Medir calidad y coste por tarea"
+    },
+    {
+      "budget": {
+        "max_attempts": 2,
+        "timeout_seconds": 180
+      },
+      "depends_on": [
+        "F15"
+      ],
+      "id": "F16",
+      "parts": [
+        {
+          "cases": [
+            {
+              "args": [
+                {
+                  "cost": 0,
+                  "id": "a",
+                  "score": 3,
+                  "seconds": 1
+                }
+              ],
+              "expected": [
+                -3,
+                0,
+                1,
+                "a"
+              ]
+            },
+            {
+              "args": [
+                {
+                  "cost": 2,
+                  "id": "b",
+                  "score": 0,
+                  "seconds": 9
+                }
+              ],
+              "expected": [
+                0,
+                2,
+                9,
+                "b"
+              ]
+            }
+          ],
+          "name": "priority",
+          "operation": "add",
+          "path": "relay/routing.py",
+          "prompt": "Use signature priority(model). model is a dictionary. Return list of four values: negative of score, cost, seconds, id in that order."
+        },
+        {
+          "module": "routing",
+          "name": "TestF16",
+          "operation": "add",
+          "path": "tests/test_f16.py",
+          "prompt": "Write two tests. Use routing.priority(model). Check routing.priority({'id':'a','score':1,'cost':0,'seconds':2}) returns [-1,0,2,'a']."
+        }
+      ],
+      "title": "Asignar modelos por capacidad"
+    },
+    {
+      "budget": {
+        "max_attempts": 2,
+        "timeout_seconds": 180
+      },
+      "depends_on": [
+        "F16"
+      ],
+      "id": "F17",
+      "parts": [
+        {
+          "cases": [
+            {
+              "args": [
+                "PRIVACY",
+                1
+              ],
+              "expected": "block"
+            },
+            {
+              "args": [
+                "CONTRACT",
+                1
+              ],
+              "expected": "block"
+            },
+            {
+              "args": [
+                "QUOTA",
+                2
+              ],
+              "expected": "pause"
+            },
+            {
+              "args": [
+                "INFRA",
+                1
+              ],
+              "expected": "pause"
+            },
+            {
+              "args": [
+                "TEST",
+                1
+              ],
+              "expected": "repair"
+            },
+            {
+              "args": [
+                "CASE",
+                2
+              ],
+              "expected": "escalate"
+            }
+          ],
+          "name": "strategy",
+          "operation": "add",
+          "path": "relay/recovery.py",
+          "prompt": "Use signature strategy(category, attempts). If category in PRIVACY or CONTRACT return \"block\". If category in QUOTA or INFRA return \"pause\". Otherwise if attempts < 2 return \"repair\", else return \"escalate\"."
+        },
+        {
+          "module": "recovery",
+          "name": "TestF17",
+          "operation": "add",
+          "path": "tests/test_f17.py",
+          "prompt": "Write two tests. Use recovery.strategy(category, attempts). Assert recovery.strategy('PRIVACY',1) returns 'block', recovery.strategy('TEST',2) returns 'escalate'."
+        }
+      ],
+      "title": "Cambiar la estrategia después de un fallo"
+    },
+    {
+      "budget": {
+        "max_attempts": 2,
+        "timeout_seconds": 180
+      },
+      "depends_on": [
+        "F17"
+      ],
+      "id": "F18",
+      "parts": [
+        {
+          "cases": [
+            {
+              "args": [
+                0,
+                1,
+                0,
+                1
+              ],
+              "expected": true
+            },
+            {
+              "args": [
+                1,
+                1,
+                0,
+                1
+              ],
+              "expected": false
+            },
+            {
+              "args": [
+                0,
+                2,
+                2,
+                2
+              ],
+              "expected": false
+            }
+          ],
+          "name": "available",
+          "operation": "add",
+          "path": "relay/budget.py",
+          "prompt": "Use signature available(used, limit, now, deadline). Return True if used is strictly below limit AND now is strictly before deadline, otherwise False."
+        },
+        {
+          "module": "budget",
+          "name": "TestF18",
+          "operation": "add",
+          "path": "tests/test_f18.py",
+          "prompt": "Write two tests. Use budget.available(used, limit, now, deadline). Check budget.available(0,1,0,1) returns True, budget.available(1,1,0,1) returns False."
+        }
+      ],
+      "title": "Controlar tiempo y presupuesto"
+    },
+    {
+      "budget": {
+        "max_attempts": 2,
+        "timeout_seconds": 180
+      },
+      "depends_on": [
+        "F18"
+      ],
+      "id": "F20",
+      "parts": [
+        {
+          "cases": [
+            {
+              "args": [
+                [
+                  "y",
+                  "x"
+                ],
+                [
+                  "x",
+                  "y"
+                ]
+              ],
+              "expected": [
+                "x",
+                "y"
+              ]
+            },
+            {
+              "args": [
+                [
+                  "y"
+                ],
+                [
+                  "x"
+                ]
+              ],
+              "expected": []
+            }
+          ],
+          "name": "contradictions",
+          "operation": "add",
+          "path": "relay/contracts.py",
+          "prompt": "Use signature contradictions(allow, deny). Compute the set intersection between allow and deny. Return it sorted in ascending order as a list."
+        },
+        {
+          "module": "contracts",
+          "name": "TestF20",
+          "operation": "add",
+          "path": "tests/test_f20.py",
+          "prompt": "Write two tests. Use contracts.contradictions(allow, deny). Check contracts.contradictions(['a'],['a']) returns ['a']. contracts.contradictions([],[]) returns []."
+        }
+      ],
+      "title": "Crear guía para la IA arquitecta"
+    },
+    {
+      "id": "REVIEW",
+      "depends_on": [
+        "F02",
+        "F03",
+        "F04",
+        "F05",
+        "F06",
+        "F07",
+        "F08",
+        "F09",
+        "F10",
+        "F11",
+        "F12",
+        "F13",
+        "F14",
+        "F15",
+        "F16",
+        "F17",
+        "F18",
+        "F20"
+      ],
+      "host": true
+    }
+  ],
+  "version": 2
+}

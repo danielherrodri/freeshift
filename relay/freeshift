@@ -1,0 +1,294 @@
+#!/usr/bin/env python3
+"""FreeShift offline self-improvement pilot. Operate on a disposable local clone."""
+import argparse
+import fcntl
+import json
+import os
+import subprocess
+import sys
+import time
+import tempfile
+from graphlib import TopologicalSorter
+from pathlib import Path
+
+from offline import ENGINE, WORKER, benchmark, complete, judge, replacement, weights
+from plan import compile_plan, digest, encode, read_json, require
+
+HERE = Path(__file__).resolve().parent
+
+
+def git(root, *args):
+    return subprocess.check_output(["git", "-C", str(root), *args], text=True).strip()
+
+
+def save(path, data):
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
+        tmp.write(encode(data))
+    Path(tmp.name).replace(path)
+
+
+def reviewed_tasks(plan):
+    queue, _ = compile_plan(plan)
+    tasks = {t["id"]: t for t in queue["tasks"]}
+    order = TopologicalSorter({tid: t["depends_on"] for tid, t in tasks.items()})
+    ordered = [tasks[tid] for tid in order.static_order()]
+    for t in ordered:
+        if t["host"]:
+            continue
+        require(t["write"] == t["read"] == ["relay/queue.py"] and "edit" in t
+                and "HOST-GATE" in t["acceptance"], "unsupported offline scope")
+        if t["edit"]["before"] == 't.get("prompt") or t.get("spec")':
+            require("NONBLANK-PROMPT" in t["acceptance"], "missing prompt checks")
+        require(len((t["prompt"] + "\nReplace: " + t["edit"]["before"]).encode()) < 2900,
+                "split the prompt into smaller tasks")
+    require(any(not t["host"] for t in ordered), "plan has no edits")
+    return ordered
+
+
+def supervisor_digest():
+    return digest(b"".join((HERE / name).read_bytes() for name in ("freeshift", "offline.py", "plan.py")))
+
+
+def validate_clone(clone, base):
+    target = clone / "relay/queue.py"
+    require(not any(path.is_symlink() for path in
+                    (clone, clone / ".git", clone / "relay", clone / "tests", target))
+            and target.is_file() and target.stat().st_nlink == 1
+            and Path(git(clone, "rev-parse", "--show-toplevel")) == clone, "unexpected clone path")
+    require(git(clone, "branch", "--show-current") == "relay/self"
+            and git(clone, "rev-parse", "HEAD") == base and not git(clone, "remote"),
+            "wrong branch, revision or remotes")
+    require(not git(clone, "diff", "--cached", "--name-only")
+            and git(clone, "status", "--porcelain", "--ignored") in ("", "M relay/queue.py"),
+            "unexpected changes")
+    return target
+
+
+def patch_bytes(clone):
+    return subprocess.check_output(["git", "-C", str(clone), "diff", "--no-ext-diff",
+                                    "--no-textconv", "--", "relay/queue.py"])
+
+
+def prepare(plan_path, lab):
+    plan = read_json(plan_path)
+    tasks = reviewed_tasks(plan)
+    root = Path(git(HERE, "rev-parse", "--show-toplevel"))
+    require(root not in lab.parents, "choose a new directory outside the source repository")
+    base = plan["base_sha"]
+    require(git(root, "rev-parse", base + "^{commit}") == base, "unknown base")
+    lab.mkdir(mode=0o700)
+    clone = lab / "candidate"
+    subprocess.run(["git", "clone", "-q", "--no-hardlinks", "--no-checkout", str(root), str(clone)],
+                   check=True)
+    git(clone, "remote", "remove", "origin")
+    git(clone, "switch", "-q", "-c", "relay/self", base)
+    target = validate_clone(clone, base)
+    source = target.read_text()
+    for t in tasks:
+        if not t["host"]:
+            require(source.count(t["edit"]["before"]) == t["edit"]["count"], "stale edit anchor")
+    save(lab / "plan.json", plan)
+    save(lab / "report.json", {"base": base, "plan": digest(encode(plan)), "id": tasks[0]["id"],
+                               "supervisor_sha256": supervisor_digest(), "completed": [],
+                               "status": "waiting" if tasks[0]["host"] else "prepared",
+                               "attempts": [], "api_spend_usd": 0})
+    print("Inspect plan.json before run. Plan digest:", digest(encode(plan)))
+
+
+def current(args):
+    lab = args.lab.resolve()
+    plan = read_json(lab / "plan.json")
+    report = read_json(lab / "report.json")
+    require(args.approve == report["plan"] == digest(encode(plan)), "plan approval mismatch")
+    require(report["base"] == plan["base_sha"] and report["supervisor_sha256"] == supervisor_digest(),
+            "base or supervisor changed")
+    tasks = reviewed_tasks(plan)
+    done = report["completed"]
+    i = len(done)
+    require(i < len(tasks) and done == [t["id"] for t in tasks[:i]]
+            and report["id"] == tasks[i]["id"], "inconsistent progress or run finished")
+    approvals = report.get("reviews", [])
+    passed = [a for a in report["attempts"] if a["check"] == "PASS"]
+    require([a["task"] for a in passed] == [t["id"] for t in tasks[:i] if not t["host"]]
+            and [r["task"] for r in approvals] == [t["id"] for t in tasks[:i] if t["host"]],
+            "inconsistent evidence")
+    expected = "none"
+    for t in tasks[:i]:
+        if t["host"]:
+            r = next(r for r in approvals if r["task"] == t["id"])
+            require(r["plan"] == report["plan"] and r["patch_sha256"] == expected, "stale review")
+        else:
+            expected = next(a["patch_sha256"] for a in passed if a["task"] == t["id"])
+            require(digest((lab / (t["id"] + ".accepted.patch")).read_bytes()) == expected,
+                    "accepted patch changed")
+    require(expected == report.get("patch_sha256", "none"), "patch history mismatch")
+    clone = lab / "candidate"
+    target = validate_clone(clone, report["base"])
+    patch = patch_bytes(clone)
+    if "patch_sha256" in report:
+        require(digest(patch) == report["patch_sha256"] and (lab / "candidate.patch").read_bytes() == patch
+                and digest(target.read_bytes()) == report["file_sha256"], "candidate changed")
+    else:
+        require(not patch and not (lab / "candidate.patch").exists(), "candidate changed")
+    return lab, report, tasks, tasks[i], target
+
+
+def advance(report, tasks):
+    report["completed"].append(report["id"])
+    i = len(report["completed"])
+    if i == len(tasks):
+        report["status"] = "review"
+    else:
+        report["id"] = tasks[i]["id"]
+        report["status"] = "waiting" if tasks[i]["host"] else "prepared"
+    print("Status:", report["status"], report["id"])
+
+
+def review(args):
+    lab, report, tasks, task, _ = current(args)
+    require(task["host"] and report["status"] == "waiting" and task["id"] == args.task,
+            "no matching pending human review")
+    require(args.patch_sha256 == report.get("patch_sha256", "none"), "review patch mismatch")
+    report.setdefault("reviews", []).append({"task": args.task, "patch_sha256": args.patch_sha256,
+                                             "plan": args.approve})
+    advance(report, tasks)
+    save(lab / "report.json", report)
+
+
+def run(args):
+    lab, report, tasks, task, target = current(args)
+    clone = lab / "candidate"
+    require(not task["host"] and report["status"] in ("prepared", "retry"),
+            "not runnable: " + report["status"] + " " + task["id"])
+    require(weights(args.model) == args.sha256, "weights digest mismatch")
+    before = target.read_text(encoding="utf-8")
+    require(before.count(task["edit"]["before"]) == task["edit"]["count"], "stale edit anchor")
+    attempts = report["attempts"]
+    n = 1 + sum(a["task"] == task["id"] for a in attempts)
+    require(n <= task["budget"]["max_attempts"], "attempt budget exhausted")
+    # Vary context on retry. Some tasks are easier without the previous source.
+    prompt = task["prompt"]
+    if n <= 2 and (n == 1) == task["edit"].get("include_anchor", True):
+        prompt += "\nReplace: " + task["edit"]["before"]
+    elif n > 2:
+        prompt += "\nPrevious attempt failed " + attempts[-1]["check"] + ". Return one expression only."
+    checks = sorted({check for t in tasks[:len(report["completed"]) + 1]
+                     for check in t.get("acceptance", [])})
+    attempt = {"task": task["id"], "number": n, "checks": checks, "model_sha256": args.sha256,
+               "engine": ENGINE, "worker": WORKER, "check": "INFRA", "prompt_sha256": digest(prompt.encode())}
+    attempts.append(attempt)
+    report["status"] = "running"
+    save(lab / "report.json", report)
+    start = time.monotonic()
+    deadline = start + task["budget"]["timeout_seconds"]
+    changed = False
+    try:
+        answer = complete(args.model, prompt, deadline)
+        try:
+            updated = replacement(before, task["edit"], answer)
+        except ValueError:
+            attempt["check"] = "FORMAT"
+        else:
+            validate_clone(clone, report["base"])
+            require(target.read_text() == before, "candidate changed during inference")
+            target.write_text(updated, encoding="utf-8")
+            changed = True
+            attempt["check"] = judge(clone, deadline, checks)
+            if attempt["check"] == "PASS":
+                validate_clone(clone, report["base"])
+                require(target.read_text() == updated, "candidate changed during review")
+                git(clone, "diff", "--check")
+                patch = patch_bytes(clone)
+                require(patch, "empty patch")
+                attempt["patch_sha256"] = digest(patch)
+                (lab / (task["id"] + ".accepted.patch")).write_bytes(patch)
+                (lab / "candidate.patch").write_bytes(patch)
+                report.update(patch_sha256=digest(patch), file_sha256=digest(target.read_bytes()))
+                advance(report, tasks)
+                return 0
+        return 1
+    except TimeoutError:
+        attempt["check"] = "TIMEOUT"
+        return 1
+    finally:
+        if report["status"] == "running":
+            if attempt["check"] == "PASS":
+                attempt["check"] = "INTEGRITY"
+            if (changed and not clone.is_symlink() and not target.is_symlink()
+                    and not target.parent.is_symlink() and target.read_text() == updated):
+                target.write_text(before, encoding="utf-8")
+            report["status"] = "retry" if n < task["budget"]["max_attempts"] else "blocked"
+            print("Not accepted:", attempt["check"], report["status"], file=sys.stderr)
+        attempt["seconds"] = round(time.monotonic() - start, 2)
+        save(lab / "report.json", report)
+
+
+def main():
+    os.umask(0o077)
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    models = commands.add_parser("models")
+    models.add_argument("action", choices=["discover", "available", "benchmark"])
+    models.add_argument("--free-only", action="store_true", help="local GGUF only (always enforced)")
+    models.add_argument("--sha256", help="required to benchmark a single pinned model")
+    models.add_argument("directory", type=Path)
+    init = commands.add_parser("improve")
+    init.add_argument("--self", action="store_true", required=True)
+    init.add_argument("--dest", type=Path, required=True)
+    init.add_argument("--plan", type=Path, default=HERE.parent / "examples/self-plan.json")
+    execute = commands.add_parser("run")
+    execute.add_argument("--budget", choices=["0"], required=True)
+    execute.add_argument("--overnight", action="store_true",
+                         help="continue bounded attempts until review or failure")
+    execute.add_argument("--model", type=Path, required=True)
+    execute.add_argument("--sha256", required=True)
+    execute.add_argument("--approve", required=True)
+    human = commands.add_parser("review", help="explicit local approval of a waiting host task")
+    human.add_argument("--task", required=True)
+    human.add_argument("--approve", required=True)
+    human.add_argument("--patch-sha256", required=True)
+    for command in (execute, human, commands.add_parser("report")):
+        command.add_argument("--lab", type=Path, required=True)
+    args = parser.parse_args()
+    try:
+        if args.command == "improve":
+            prepare(args.plan, args.dest.resolve())
+        elif args.command == "models":
+            if args.action == "benchmark":
+                require(args.sha256 and args.sha256 == weights(args.directory), "weights digest mismatch")
+                results = benchmark(args.directory)
+                passes = sum(r["check"] == "PASS" for r in results)
+                print(json.dumps({"passed": passes, "cases": results, "api_spend_usd": 0,
+                                  "model_sha256": args.sha256}))
+                return int(passes != len(results))
+            require(args.directory.is_dir(), "model directory not found")
+            for file in sorted(args.directory.glob("*.gguf")):
+                if not file.is_symlink():
+                    try:
+                        sha = weights(file)
+                    except ValueError:
+                        print("Skipped invalid GGUF", file.name, file=sys.stderr)
+                        continue
+                    if args.action == "available":
+                        subprocess.run(["docker", "--host", "unix:///var/run/docker.sock", "image", "inspect", ENGINE, WORKER],
+                                       capture_output=True, check=True)
+                    print(json.dumps({"name": file.name, "bytes": file.stat().st_size, "sha256": sha}))
+        elif args.command in ("run", "review"):
+            with (args.lab / ".lock").open("a") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                if args.command == "review":
+                    return review(args)
+                while True:
+                    rc = run(args)
+                    if not args.overnight:
+                        return rc
+                    if read_json(args.lab / "report.json")["status"] not in ("retry", "prepared"):
+                        return rc
+        else:
+            print(encode(read_json(args.lab / "report.json")).decode(), end="")
+    except (OSError, ValueError, RuntimeError, KeyError, TypeError, subprocess.CalledProcessError) as error:
+        parser.error(str(error))
+
+
+if __name__ == "__main__":
+    sys.exit(main())
