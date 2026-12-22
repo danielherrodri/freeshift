@@ -20,6 +20,7 @@ import evidence
 import scope
 from evidence import atomic
 from judge import counts_match
+from guidance import feedback
 from recovery import strategy
 from redact import safe_diagnostic
 from context import paths
@@ -182,7 +183,7 @@ def source_block(before, p, answer):
     return text
 
 
-def prompt(p, before, failure):
+def prompt(p, before, failure, guided=False):
     hint = ("Return only class " + p["name"] + "(unittest.TestCase). Already imported unittest and "
             + p["module"] + ". Use self.assertEqual. " if "module" in p else
             "Return only the full Python function def " + p["name"] + ". ")
@@ -197,7 +198,10 @@ def prompt(p, before, failure):
     if failure == "MUTATION":
         result += "\nReturn a new value. Never modify the input or its members."
     elif failure:
-        result += "\nPrevious attempt failed " + failure + ". Return exactly one definition."
+        result += "\nPrevious attempt failed " + failure + ". "
+        if guided:
+            result += feedback(failure.split("_")[0]) + " "
+        result += "Return exactly one definition."
     require(len(result.encode()) < 3000, "context too long")
     return result
 
@@ -336,7 +340,7 @@ def generate(task, files, cache, args, last, entry, deadline):
     def ask(job):
         k = job["id"]
         part = task["parts"][k]
-        question = prompt(part, files.get(part["path"], ""), last)
+        question = prompt(part, files.get(part["path"], ""), last, getattr(args, "guided_retries", False))
         answer = complete(args.model, question, deadline)
         return k, answer, {"path": part["path"], "name": part["name"],
                            "prompt_sha256": digest(question.encode()),
@@ -502,6 +506,7 @@ def main():
     execute.add_argument("--workers", type=int, choices=(1, 2), default=1)
     execute.add_argument("--attempts", type=int, default=192, help="turn cap across all workers")
     execute.add_argument("--seconds", type=int, default=86400, help="turn wall time cap")
+    execute.add_argument("--guided-retries", action="store_true", help="append category-specific advice")
     execute.add_argument("--step", action="store_true", help="stop after one attempt")
     args = parser.parse_args()
     args.lab = args.lab.resolve()

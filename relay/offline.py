@@ -11,6 +11,7 @@ import uuid
 from pathlib import Path
 
 from plan import require
+from guidance import role
 
 ENGINE = "ghcr.io/ggml-org/llama.cpp@sha256:187ddcffd9739170801ea42e03e25ed22335e7cbe56adbbad02a0774ffb5f6cb"
 WORKER = "ghcr.io/danielherrodri/freeshift-worker@sha256:87172cd12b5d1c3b8613474a2160a45ef1018257658c18f13dcdc8dc83438740"
@@ -57,12 +58,12 @@ def container(image, entry, args, mounts, deadline):
     return result
 
 
-def complete(model, prompt, deadline):
+def complete(model, prompt, deadline, language='python'):
     """Qwen ChatML. Input via private file, never process arguments."""
     require(len(prompt.encode()) < 3000, "split the edit into a smaller prompt")
     with tempfile.TemporaryDirectory() as tmp:
         context = Path(tmp) / "prompt"
-        context.write_text("<|im_start|>system\nYou write Python. Output only the replacement code."
+        context.write_text("<|im_start|>system\n" + role(language) +
                            "<|im_end|>\n<|im_start|>user\n" + prompt +
                            "<|im_end|>\n<|im_start|>assistant\n", encoding="utf-8")
         result = container(ENGINE, "/app/llama-completion",
@@ -177,7 +178,7 @@ def judge(candidate, deadline, checks=()):
             return "QUEUE-CYCLE"
     mounts = {candidate / "tests": "/work/tests", candidate / "relay": "/work/relay"}
     for name in ("install.sh", "docker/Dockerfile.worker", "README.md", "README.es.md",
-                 "bench/run.py", "bench/fixtures/cases.json", "docs/self-improvement.md",
+                 "bench/run.py", "bench/fixtures/cases.json", "bench/fixtures/holdout.json", "docs/self-improvement.md",
                  "docs/architect.md", "docs/privacy.md", "docs/benchmark.md",
                  "docs/release-checklist.md", "docs/plan.md", "docs/models.md"):
         fixture = candidate / name

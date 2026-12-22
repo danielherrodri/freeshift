@@ -10,16 +10,22 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "relay"))
 import develop as dev
 from metrics import known_cost
+from guidance import feedback
+
+
+def fixture(split):
+    name = "holdout" if split == "holdout" else "cases"
+    return ROOT / "bench/fixtures" / (name + ".json")
 
 
 def exercises(split, seed):
     counts = {}
     selected = []
-    for item in dev.read_json(ROOT / "bench/fixtures/cases.json"):
+    for item in dev.read_json(fixture(split)):
         group = item[0].split(".")[0]
         counts[group] = counts.get(group, 0) + 1
         calibration = counts[group] <= (1 if group in {"privacy", "ops"} else 2)
-        if calibration == (split == "calibration"):
+        if split == "holdout" or calibration == (split == "calibration"):
             selected.append(item)
     random.Random(seed).shuffle(selected)
     return selected
@@ -70,8 +76,8 @@ def measure(model, split, seed, complete=dev.complete, check=score):
             try:
                 prompt = prefix + "Task: " + instruction + ". No markdown."
                 if n == 2:
-                    prompt += " Previous solution failed. Check edge cases. Use simple explicit code."
-                result = complete(model, prompt, deadline)
+                    prompt += " Previous solution failed. " + feedback(status)
+                result = complete(model, prompt, deadline, language)
                 status = "PASS" if check(result, language, cases, deadline) else "FAIL"
             except (SyntaxError, ValueError, RecursionError):
                 status = "FORMAT"
@@ -91,12 +97,12 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model", required=True, type=Path)
     parser.add_argument("--sha256", required=True)
-    parser.add_argument("--split", choices=("calibration", "evaluation"), required=True)
+    parser.add_argument("--split", choices=("calibration", "evaluation", "holdout"), required=True)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
     dev.require(not args.out.exists() and dev.weights(args.model) == args.sha256, "output exists or model mismatch")
     data = measure(args.model, args.split, args.seed)
-    data.update(model=args.sha256, fixtures=dev.digest((ROOT / "bench/fixtures/cases.json").read_bytes()))
+    data.update(model=args.sha256, fixtures=dev.digest(fixture(args.split).read_bytes()))
     with args.out.open("xb") as out:
         out.write(dev.encode(data))

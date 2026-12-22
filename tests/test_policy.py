@@ -76,6 +76,9 @@ class Policy(unittest.TestCase):
         exercises = bench["exercises"]
         warmup = exercises("calibration", 42)
         reserved = exercises("evaluation", 42)
+        fresh = exercises("holdout", 42)
+        self.assertEqual(len(fresh), 20)
+        self.assertEqual(len({c[0] for c in warmup + reserved + fresh}), 50)
         self.assertEqual(len(warmup), 10)
         self.assertEqual(len(reserved), 20)
         self.assertEqual(len({c[0] for c in warmup + reserved}), 30)

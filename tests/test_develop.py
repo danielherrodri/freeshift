@@ -209,3 +209,13 @@ class Develop(unittest.TestCase):
             return subprocess.CompletedProcess([], 0, dev.encode([[0, 0], [[1], [0]]]), b"Ran 1 test")
         with patch.object(dev, "container", side_effect=wrong):
             self.assertEqual(dev.verify(BASE, self.plan["tasks"][:1], 999)[0], "CASE_1")
+
+    def test_guidance_is_opt_in_and_respects_explicit_hints(self):
+        part = self.plan["tasks"][0]["parts"][1]
+        classic = dev.prompt(part, "", "TEST")
+        self.assertNotIn("specified module", classic)
+        self.assertIn("specified module", dev.prompt(part, "", "TEST", True))
+        part["hints"] = {"TEST": "Reviewed advice."}
+        guided = dev.prompt(part, "", "TEST", True)
+        self.assertIn("Reviewed advice.", guided)
+        self.assertNotIn("specified module", guided)

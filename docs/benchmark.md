@@ -17,3 +17,7 @@ Freeze selection before running `--split evaluation` with a new output path. Kee
 ## First local trial
 
 The smaller model passed 3/10 calibration exercises and the larger passed 7/10. The larger model passed 15/20 reserved cases on attempt one and 16/20 after one repair. Failures covered empty Bash input, remaining budget, the human gate and missing dependencies. The target was 16 and 18 respectively. No claim of human time savings follows from these exercises. The review gate remains open.
+
+## Independent follow-up
+
+Commit `c21a8b7` used a Python system message even for Bash tasks. The follow-up supplies a language-specific system message and bounded repair feedback. Use `--split holdout` with a fresh output file for the second set of 20 exercises. It has a different difficulty mix. A difference in scores alone cannot establish the effect of the change.

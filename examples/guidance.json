@@ -1,0 +1,94 @@
+{
+  "version": 2,
+  "base_sha": "c21a8b7836fe9b5685d8a02198c694099f23c2ca",
+  "objective": "Improve local generation by isolating the output language and classifying retry guidance",
+  "sources": [
+    "relay/report.py",
+    "tests/test_f19.py"
+  ],
+  "tasks": [
+    {
+      "id": "GUIDE",
+      "title": "Choose instructions for each local generation language",
+      "depends_on": [],
+      "budget": {
+        "max_attempts": 2,
+        "timeout_seconds": 150
+      },
+      "parts": [
+        {
+          "name": "role",
+          "path": "relay/guidance.py",
+          "operation": "add",
+          "prompt": "Use signature role(language). If language equals 'bash', return the string 'You write Bash. Output only the shell script.' Otherwise return 'You write Python. Output only the replacement code.'",
+          "cases": [
+            {
+              "args": [
+                "bash"
+              ],
+              "expected": "You write Bash. Output only the shell script."
+            },
+            {
+              "args": [
+                "python"
+              ],
+              "expected": "You write Python. Output only the replacement code."
+            }
+          ]
+        },
+        {
+          "name": "feedback",
+          "path": "relay/guidance.py",
+          "operation": "add",
+          "prompt": "Implement feedback(category) with a dictionary lookup. Set mapping = {'FORMAT': 'Return code only.', 'MUTATION': 'Do not modify inputs.', 'TEST': 'Use the specified module name.'}. Return the value for category, default 'Check boundary conditions.'.",
+          "cases": [
+            {
+              "args": [
+                "FORMAT"
+              ],
+              "expected": "Return code only."
+            },
+            {
+              "args": [
+                "TEST"
+              ],
+              "expected": "Use the specified module name."
+            },
+            {
+              "args": [
+                "MUTATION"
+              ],
+              "expected": "Do not modify inputs."
+            },
+            {
+              "args": [
+                "CASE"
+              ],
+              "expected": "Check boundary conditions."
+            },
+            {
+              "args": [
+                "OTHER"
+              ],
+              "expected": "Check boundary conditions."
+            }
+          ]
+        },
+        {
+          "name": "TestGuidance",
+          "path": "tests/test_guidance.py",
+          "operation": "add",
+          "module": "guidance",
+          "prompt": "Use self.assertEqual to check guidance.feedback('FORMAT') returns 'Return code only.'"
+        }
+      ]
+    },
+    {
+      "id": "REVIEW",
+      "host": true,
+      "depends_on": [
+        "GUIDE"
+      ]
+    }
+  ]
+}
