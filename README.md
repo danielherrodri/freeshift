@@ -2,6 +2,7 @@
 
 [![ci](https://github.com/danielherrodri/freeshift/actions/workflows/ci.yml/badge.svg)](https://github.com/danielherrodri/freeshift/actions/workflows/ci.yml)
 [![release](https://img.shields.io/github/v/release/danielherrodri/freeshift)](https://github.com/danielherrodri/freeshift/releases/latest)
+[![PyPI](https://img.shields.io/pypi/v/freeshift)](https://pypi.org/project/freeshift/)
 [![ghcr.io](https://img.shields.io/badge/ghcr.io-freeshift--worker-2496ed?logo=docker&logoColor=white)](https://github.com/danielherrodri/freeshift/pkgs/container/freeshift-worker)
 [![license: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
@@ -26,7 +27,7 @@ There are good tools for running agents unattended: Ralph-style loops,
 [tsk](https://github.com/dtormoen/tsk), [Open SWE](https://github.com/langchain-ai/open-swe)
 and others. freeshift is deliberately smaller and stricter:
 
-- **Plain bash + one Python file.** No server, no database, no account. Read it in 15 minutes.
+- **Plain Bash + Python's standard library.** Zero runtime dependencies, no server, no database, no account.
 - **Model pools with fallback.** A task that one model can't finish goes to the next one.
   Built for the free models in OpenCode, but any CLI works (Claude Code, Codex, Aider).
 - **Your tests decide.** A change is committed only if `verify_cmd` passes. Otherwise it is thrown away,
@@ -47,16 +48,26 @@ and others. freeshift is deliberately smaller and stricter:
 - **You merge. Always.** It works in a separate clone, on `relay/*` branches only,
   never pushes your base branch and never uses `--force`.
 
+![Honest comparison of FreeShift v0.3 vs. SWE-agent / OpenHands vs. Ralph / cron loops across 8 overnight agent dimensions](docs/freeshift-comparison.svg)
+
+Use **FreeShift** when you want an unattended multi-CLI or free-model queue on a small VPS with strict `verify_cmd` gating and one clean commit per task. Use **SWE-agent** or **OpenHands** when you need an agent that decomposes open-ended issues on its own, drives a headless browser or web UI, runs on remote cloud sandboxes, or meters token spend in dollars. Use a raw **Ralph / cron loop** only when zero upfront task specs matter more than isolation or `429` survival.
+
 ## Quickstart
 
-Requirements on the VPS: `git`, `python3`, `tmux`, `docker`, `curl`, and an agent CLI
-(OpenCode by default). Optional: `gh`, to open the draft PR for you.
+Requirements on the VPS: `git`, `python3` (3.10+), `tmux`, `docker`, `curl`, and an agent CLI
+(OpenCode by default). Optional: `uv` or `pipx` for PyPI installation, and `gh` to open the draft PR for you.
 freeshift lives inside your project, in `ops/relay/`; your project is `myapp` below.
 
 ```bash
-# 1. Add it to your project (writes ops/relay/ only; read install.sh first if you like)
+# 1. Add it to your project (writes ops/relay/ only)
 cd ~/projects/myapp
-curl -fsSL https://raw.githubusercontent.com/danielherrodri/freeshift/v0.2.2/install.sh | bash -s -- --version v0.2.2
+
+# Option A — PyPI (no curl | bash; installs the same ops/relay/ bundle)
+uvx freeshift install                  # later: uvx freeshift install --update
+# or with pipx: pipx install freeshift && freeshift install
+
+# Option B — Shell installer pinned to v0.3.0 (read install.sh first, or pass --sha256 from SHA256SUMS.txt)
+curl -fsSL https://raw.githubusercontent.com/danielherrodri/freeshift/v0.3.0/install.sh | bash -s -- --version v0.3.0
 #    Put real model ids in ops/relay/models.conf (OpenCode: run `opencode models`).
 #    If your agent CLI needs a login, log in once on the host: SANDBOX_MOUNTS
 #    in relay.env shares that login data with the sandbox.
@@ -80,10 +91,14 @@ bash ops/relay/watchdog.sh                         # Ctrl+B, then D to detach
 ```
 
 Installer options: `--version vX.Y.Z` pins a release (drop it, and use `main` in the URL,
-for the unreleased code), `--update` refreshes
-the code later and keeps your config, queue and specs, `--dir` picks another folder.
-Without curl: `git clone https://github.com/danielherrodri/freeshift` and run
+for the unreleased code), `--sha256 HEX` verifies the downloaded bundle against
+`SHA256SUMS.txt` before extracting, `--update` refreshes the code later and keeps
+your config, queue and specs, and `--dir` picks another folder.
+Without curl or PyPI: `git clone https://github.com/danielherrodri/freeshift` and run
 `bash ../freeshift/install.sh` (or wherever you cloned it) from your project.
+The `freeshift` CLI (`uvx freeshift validate|summary|ready|prompt`) inspects queues
+on Linux, macOS, and Windows; the overnight supervisor (`bootstrap.sh`, `doctor.sh`,
+`watchdog.sh`) requires POSIX (Linux/WSL2 with bash 4+, `flock`, `timeout`, and Docker).
 
 Watch the first 30 seconds. When the first task keeps running past the first
 second, the agent is really working. You can close SSH.
@@ -294,7 +309,8 @@ passed into the container (`doctor.sh` fails if you try).
 | Agent breaks your working copy | Works in a separate clone made by `bootstrap.sh`; refuses to run anywhere else. |
 | Agent pushes or force-pushes | The relay pushes only `relay/*`, never `--force`, never the base branch. |
 | Agent marks its own work done | Queue frozen at start; status hidden from the container; relay-folder edits discarded. |
-| Agent runs code on the host through `.git` | Every host-side git call runs with hooks, fsmonitor and signing off, and planted hooks, filters and diff/merge drivers are wiped (`sanitize_git`) before the relay touches git. |
+| Agent runs code on the host through `.git` | Every host-side git call runs with hooks, fsmonitor, signing and `protocol.ext` off; `sanitize_git` rejects symlinked `.git/config` and wipes planted hooks, filters, diff/merge drivers, `remote.*.uploadpack`/`receivepack`, `core.gitProxy` and `core.alternateRefsCommand` before the relay touches git. |
+| Agent escapes via Docker socket | `sandbox_wrap` refuses to mount `docker.sock`, and `doctor.sh` fails if `SANDBOX_MOUNTS` exposes it. |
 | Agent reads your secrets | Docker with dropped capabilities, no host env except names you list. `verify_cmd` runs in the same sandbox. |
 | A stuck agent keeps running | Containers run with `--init`, are named and killed with bounded timeouts after each attempt, and swept at start, exit, and between tasks. |
 | Bad change slips in | Kept only if `verify_cmd` passes; one commit per task, easy to revert. Failing verify writes a bounded root-cause summary to `state/<task>.err`. |
@@ -306,6 +322,15 @@ passed into the container (`doctor.sh` fails if you try).
 
 Docker is isolation, not a security boundary against a determined attacker.
 Run it on a VPS that holds nothing you can't lose, with a model you trust with your code.
+
+### Verify release integrity
+
+Every release starting with `v0.3.0` attaches `SHA256SUMS.txt` and GitHub Actions **SLSA Build Provenance** attestations. See [SECURITY.md](SECURITY.md) for the supported versions table, private disclosure channel, and verification commands:
+
+```bash
+grep "  freeshift-v0.3.0-bundle.tar.gz$" SHA256SUMS.txt | sha256sum -c -
+gh attestation verify freeshift-v0.3.0-bundle.tar.gz --owner danielherrodri
+```
 
 ## Limits
 

@@ -183,10 +183,18 @@ def judge(candidate, deadline, checks=()):
         if cycle.returncode != 1 or b"dependency cycle" not in cycle.stdout:
             return "QUEUE-CYCLE"
     mounts = {candidate / "tests": "/work/tests", candidate / "relay": "/work/relay"}
+    pkg_dir = candidate / "freeshift"
+    if pkg_dir.is_dir() and not pkg_dir.is_symlink():
+        mounts[pkg_dir] = "/work/freeshift"
+    docs_dir = candidate / "docs"
+    if docs_dir.is_dir() and not docs_dir.is_symlink():
+        for doc in docs_dir.rglob("*"):
+            if doc.is_file() and not doc.is_symlink() and not any(p.is_symlink() for p in doc.parents if p != candidate):
+                rel = doc.relative_to(candidate).as_posix()
+                mounts[doc] = "/work/" + rel
     for name in ("install.sh", "docker/Dockerfile.worker", "README.md", "README.es.md",
-                 "bench/run.py", "bench/fixtures/cases.json", "bench/fixtures/holdout.json", "docs/self-improvement.md",
-                 "docs/architect.md", "docs/privacy.md", "docs/benchmark.md",
-                 "docs/release-checklist.md", "docs/plan.md", "docs/models.md"):
+                 "SECURITY.md", "CONTRIBUTING.md", "pyproject.toml",
+                 "bench/run.py", "bench/fixtures/cases.json", "bench/fixtures/holdout.json"):
         fixture = candidate / name
         if fixture.is_file() and not fixture.is_symlink() and not fixture.parent.is_symlink():
             mounts[fixture] = "/work/" + name
