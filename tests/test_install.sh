@@ -97,4 +97,30 @@ cp -R "$ROOT/docker" "$WORK/legacy/"
 [[ -x "$P5/ops/relay/watchdog.sh" ]] || fail "legacy release failed"
 pass "install without offline CLI"
 
+# 9. --sha256 verifies a local release archive and rejects mismatches.
+mkdir -p "$WORK/bundle-src/freeshift-test"
+cp -R "$ROOT/relay" "$ROOT/docker" "$ROOT/examples" "$WORK/bundle-src/freeshift-test/"
+tar -czf "$WORK/bundle.tar.gz" -C "$WORK/bundle-src" freeshift-test
+GOOD_SHA="$(python3 -I -c 'import hashlib, sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' "$WORK/bundle.tar.gz")"
+BAD_SHA="$(printf '0%.0s' {1..64})"
+
+P6="$(new_project p6)"
+(cd "$P6" && FREESHIFT_SRC="$WORK/bundle.tar.gz" bash "$ROOT/install.sh" --sha256 "$GOOD_SHA" >/dev/null)
+[[ -f "$P6/ops/relay/watchdog.sh" ]] || fail "--sha256 valid archive failed"
+pass "--sha256 accepts matching archive"
+
+P7="$(new_project p7)"
+if (cd "$P7" && FREESHIFT_SRC="$WORK/bundle.tar.gz" bash "$ROOT/install.sh" --sha256 "$BAD_SHA" >/dev/null 2>&1); then
+  fail "--sha256 accepted mismatched archive"
+fi
+[[ ! -e "$P7/ops/relay" ]] || fail "--sha256 wrote files on mismatch"
+pass "--sha256 rejects mismatched archive"
+
+# 10. Unsafe --version values are refused.
+P8="$(new_project p8)"
+if (cd "$P8" && bash "$ROOT/install.sh" --version "../bad" >/dev/null 2>&1); then
+  fail "accepted unsafe --version"
+fi
+pass "rejects unsafe --version"
+
 echo "all install checks passed"

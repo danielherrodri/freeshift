@@ -333,7 +333,12 @@ if ls "$P14.marks"/PWNED-* >/dev/null 2>&1; then
   ls "$P14.marks"/PWNED-* >&2
   fail "agent code ran on the host through .git (hooks/filters/diff)"
 fi
+for bad_key in remote.origin.uploadpack remote.origin.receivepack core.gitProxy core.alternateRefsCommand protocol.ext.allow; do
+  if git -C "$R14" config --local --get "$bad_key" >/dev/null 2>&1; then
+    fail "sanitize_git failed to remove $bad_key from .git/config"
+  fi
+done
 grep -q '"tampered"' "$R14/ops/relay/TASKS_QUEUE.json" && fail "queue was tampered"
-pass "planted hooks, filters and diff drivers never run on the host"
+pass "planted hooks, filters, diff drivers and remote/protocol keys never run on the host"
 
 echo "all e2e checks passed"

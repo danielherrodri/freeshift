@@ -7,12 +7,13 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends git ca-certificates curl python3 \
  && rm -rf /var/lib/apt/lists/*
 
-# Agent CLI. OpenCode by default; swap for the one your RELAY_RUNNER calls.
+# Agent CLI. OpenCode by default (pinned, scripts disabled); swap for the one your RELAY_RUNNER calls.
 #   Claude Code: npm install -g @anthropic-ai/claude-code
 #   Codex CLI:   npm install -g @openai/codex
-RUN npm install -g opencode-ai
+RUN npm install -g --ignore-scripts --no-audit --no-fund opencode-ai@1.19.6 \
+ && npm cache clean --force
 
-# The relay runs the container as your host uid; give it a writable home.
-RUN mkdir -p /home/agent && chmod 777 /home/agent
+# The relay runs the container as your host uid; give it a writable home with sticky bit.
+RUN mkdir -p /home/agent && chmod 1777 /home/agent
 ENV HOME=/home/agent
 WORKDIR /work

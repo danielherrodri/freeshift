@@ -1,0 +1,189 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="780" viewBox="0 0 1120 780" role="img" aria-labelledby="t d">
+  <title id="t">FreeShift v0.3 vs. SWE-agent / OpenHands vs. bucle Ralph / cron</title>
+  <desc id="d">Gráfica comparativa honesta de barras horizontales agrupadas entre FreeShift v0.3, SWE-agent / OpenHands y un bucle Ralph / cron en 8 dimensiones técnicas, con la paleta de danielherrodri.tech.</desc>
+  <defs>
+    <clipPath id="frame"><rect width="1120" height="780" rx="16"/></clipPath>
+    <linearGradient id="brandBar" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#2457E6"/>
+      <stop offset="100%" stop-color="#4FD6C2"/>
+    </linearGradient>
+  </defs>
+
+  <g clip-path="url(#frame)" font-family="'IBM Plex Sans', 'Segoe UI', system-ui, -apple-system, sans-serif">
+    <!-- Base canvas & top signature stripe (danielherrodri.tech) -->
+    <rect width="1120" height="780" fill="#0B0F15"/>
+    <rect width="1120" height="3" fill="url(#brandBar)"/>
+
+    <!-- Header -->
+    <g id="header">
+      <rect x="44" y="28" width="10" height="10" rx="2" fill="#2457E6"/>
+      <text x="62" y="37.5" font-family="'IBM Plex Mono', 'JetBrains Mono', Consolas, monospace" font-size="12" font-weight="500" fill="#9AA7B6">freeshift · v0.3.0 · comparativa de turnos nocturnos</text>
+
+      <text x="44" y="68" fill="#EAF0F6" font-size="23" font-weight="800" letter-spacing="-0.5">FreeShift v0.3 vs. SWE-agent / OpenHands vs. Ralph / cron</text>
+      <text x="44" y="92" fill="#9AA7B6" font-size="13">Evaluación cualitativa (0–10 · incluye dimensiones donde otros nos superan)</text>
+
+      <!-- Legend Cards -->
+      <g id="legend" font-family="'IBM Plex Mono', 'JetBrains Mono', Consolas, monospace" font-size="11.5" font-weight="500">
+        <rect x="44" y="108" width="176" height="32" rx="8" fill="#131A23" stroke="#2457E6" stroke-width="1.25"/>
+        <rect x="58" y="119" width="10" height="10" rx="2" fill="#2457E6"/>
+        <text x="76" y="128" fill="#EAF0F6">FreeShift v0.3</text>
+
+        <rect x="232" y="108" width="234" height="32" rx="8" fill="#131A23" stroke="#253040" stroke-width="1.25"/>
+        <rect x="246" y="119" width="10" height="10" rx="2" fill="#0F9D8A"/>
+        <text x="264" y="128" fill="#EAF0F6">SWE-agent / OpenHands</text>
+
+        <rect x="478" y="108" width="194" height="32" rx="8" fill="#131A23" stroke="#253040" stroke-width="1.25"/>
+        <rect x="492" y="119" width="10" height="10" rx="2" fill="#64748B"/>
+        <text x="510" y="128" fill="#9AA7B6">Bucle Ralph / cron</text>
+      </g>
+
+      <line x1="44" y1="156" x2="1076" y2="156" stroke="#253040" stroke-width="1"/>
+    </g>
+
+    <!-- Vertical Scale Grid (x = 408..1028, 62px per point) -->
+    <g id="scale-grid" font-family="'IBM Plex Mono', 'JetBrains Mono', Consolas, monospace" font-size="11.5" fill="#9AA7B6" text-anchor="middle">
+      <line x1="408" y1="186" x2="408" y2="682" stroke="#253040" stroke-width="1.5"/>
+      <line x1="532" y1="186" x2="532" y2="682" stroke="#1F2935" stroke-width="1" stroke-dasharray="4 4"/>
+      <line x1="656" y1="186" x2="656" y2="682" stroke="#1F2935" stroke-width="1" stroke-dasharray="4 4"/>
+      <line x1="780" y1="186" x2="780" y2="682" stroke="#1F2935" stroke-width="1" stroke-dasharray="4 4"/>
+      <line x1="904" y1="186" x2="904" y2="682" stroke="#1F2935" stroke-width="1" stroke-dasharray="4 4"/>
+      <line x1="1028" y1="186" x2="1028" y2="682" stroke="#1F2935" stroke-width="1" stroke-dasharray="4 4"/>
+
+      <!-- Top Axis Labels -->
+      <text x="408" y="177">0</text>
+      <text x="532" y="177">2</text>
+      <text x="656" y="177">4</text>
+      <text x="780" y="177">6</text>
+      <text x="904" y="177">8</text>
+      <text x="1028" y="177">10</text>
+
+      <!-- Bottom Axis Labels -->
+      <text x="408" y="700">0</text>
+      <text x="532" y="700">2</text>
+      <text x="656" y="700">4</text>
+      <text x="780" y="700">6</text>
+      <text x="904" y="700">8</text>
+      <text x="1028" y="700">10</text>
+    </g>
+
+    <!-- Row Separators -->
+    <g stroke="#1F2935" stroke-width="1">
+      <line x1="44" y1="248" x2="1076" y2="248"/>
+      <line x1="44" y1="310" x2="1076" y2="310"/>
+      <line x1="44" y1="372" x2="1076" y2="372"/>
+      <line x1="44" y1="434" x2="1076" y2="434"/>
+      <line x1="44" y1="496" x2="1076" y2="496"/>
+      <line x1="44" y1="558" x2="1076" y2="558"/>
+      <line x1="44" y1="620" x2="1076" y2="620"/>
+    </g>
+
+    <!-- Bars (height=10, gap=3, block=36 centered inside 62px row) -->
+    <g id="rows" font-family="'IBM Plex Mono', 'JetBrains Mono', Consolas, monospace" font-size="11">
+      <!-- Row 0 -->
+      <g>
+        <text x="392" y="211" font-family="'IBM Plex Sans', 'Segoe UI', system-ui, sans-serif" fill="#EAF0F6" font-size="13" font-weight="700" text-anchor="end">Pools gratis y supervivencia a 429</text>
+        <text x="392" y="229" font-family="'IBM Plex Sans', 'Segoe UI', system-ui, sans-serif" fill="#9AA7B6" font-size="11" text-anchor="end">Relevo, cuarentena, parches y backoff</text>
+        <rect x="408" y="199" width="595.2" height="10" rx="2" fill="#2457E6"/>
+        <text x="1011.2" y="208" fill="#7CA4FF" font-weight="600">9.6</text>
+        <rect x="408" y="212" width="341" height="10" rx="2" fill="#0F9D8A"/>
+        <text x="757" y="221" fill="#4FD6C2">5.5</text>
+        <rect x="408" y="225" width="155" height="10" rx="2" fill="#64748B"/>
+        <text x="571" y="234" fill="#9AA7B6">2.5</text>
+      </g>
+
+      <!-- Row 1 -->
+      <g>
+        <text x="392" y="273" font-family="'IBM Plex Sans', 'Segoe UI', system-ui, sans-serif" fill="#EAF0F6" font-size="13" font-weight="700" text-anchor="end">Anti-autogrado y blindaje Git/host</text>
+        <text x="392" y="291" font-family="'IBM Plex Sans', 'Segoe UI', system-ui, sans-serif" fill="#9AA7B6" font-size="11" text-anchor="end">Cola congelada, tmpfs y sanitize_git</text>
+        <rect x="408" y="261" width="582.8" height="10" rx="2" fill="#2457E6"/>
+        <text x="998.8" y="270" fill="#7CA4FF" font-weight="600">9.4</text>
+        <rect x="408" y="274" width="465" height="10" rx="2" fill="#0F9D8A"/>
+        <text x="881" y="283" fill="#4FD6C2">7.5</text>
+        <rect x="408" y="287" width="93" height="10" rx="2" fill="#64748B"/>
+        <text x="509" y="296" fill="#9AA7B6">1.5</text>
+      </g>
+
+      <!-- Row 2 -->
+      <g>
+        <text x="392" y="335" font-family="'IBM Plex Sans', 'Segoe UI', system-ui, sans-serif" fill="#EAF0F6" font-size="13" font-weight="700" text-anchor="end">Ligereza 24/7 en VPS (0 deps)</text>
+        <text x="392" y="353" font-family="'IBM Plex Sans', 'Segoe UI', system-ui, sans-serif" fill="#9AA7B6" font-size="11" text-anchor="end">Sin servidor, sin BD, systemd y disco</text>
+        <rect x="408" y="323" width="589" height="10" rx="2" fill="#2457E6"/>
+        <text x="1005" y="332" fill="#7CA4FF" font-weight="600">9.5</text>
+        <rect x="408" y="336" width="279" height="10" rx="2" fill="#0F9D8A"/>
+        <text x="695" y="345" fill="#4FD6C2">4.5</text>
+        <rect x="408" y="349" width="558" height="10" rx="2" fill="#64748B"/>
+        <text x="974" y="358" fill="#9AA7B6">9.0</text>
+      </g>
+
+      <!-- Row 3 -->
+      <g>
+        <text x="392" y="397" font-family="'IBM Plex Sans', 'Segoe UI', system-ui, sans-serif" fill="#EAF0F6" font-size="13" font-weight="700" text-anchor="end">Revisión matutina (1 commit/tarea)</text>
+        <text x="392" y="415" font-family="'IBM Plex Sans', 'Segoe UI', system-ui, sans-serif" fill="#9AA7B6" font-size="11" text-anchor="end">Rama relay/* aislada y PR en borrador</text>
+        <rect x="408" y="385" width="576.6" height="10" rx="2" fill="#2457E6"/>
+        <text x="992.6" y="394" fill="#7CA4FF" font-weight="600">9.3</text>
+        <rect x="408" y="398" width="421.6" height="10" rx="2" fill="#0F9D8A"/>
+        <text x="837.6" y="407" fill="#4FD6C2">6.8</text>
+        <rect x="408" y="411" width="186" height="10" rx="2" fill="#64748B"/>
+        <text x="602" y="420" fill="#9AA7B6">3.0</text>
+      </g>
+
+      <!-- Row 4 -->
+      <g>
+        <text x="392" y="459" font-family="'IBM Plex Sans', 'Segoe UI', system-ui, sans-serif" fill="#EAF0F6" font-size="13" font-weight="700" text-anchor="end">Laboratorio offline USD 0</text>
+        <text x="392" y="477" font-family="'IBM Plex Sans', 'Segoe UI', system-ui, sans-serif" fill="#9AA7B6" font-size="11" text-anchor="end">--network none, GGUF SHA-256 y AST</text>
+        <rect x="408" y="447" width="545.6" height="10" rx="2" fill="#2457E6"/>
+        <text x="961.6" y="456" fill="#7CA4FF" font-weight="600">8.8</text>
+        <rect x="408" y="460" width="372" height="10" rx="2" fill="#0F9D8A"/>
+        <text x="788" y="469" fill="#4FD6C2">6.0</text>
+        <rect x="408" y="473" width="248" height="10" rx="2" fill="#64748B"/>
+        <text x="664" y="482" fill="#9AA7B6">4.0</text>
+      </g>
+
+      <!-- Row 5 -->
+      <g>
+        <text x="392" y="521" font-family="'IBM Plex Sans', 'Segoe UI', system-ui, sans-serif" fill="#EAF0F6" font-size="13" font-weight="700" text-anchor="end">Arranque sin redactar specs previas</text>
+        <text x="392" y="539" font-family="'IBM Plex Sans', 'Segoe UI', system-ui, sans-serif" fill="#9AA7B6" font-size="11" text-anchor="end">Exige TASKS_QUEUE.json y verify_cmd</text>
+        <rect x="408" y="509" width="279" height="10" rx="2" fill="#2457E6"/>
+        <text x="695" y="518" fill="#7CA4FF" font-weight="600">4.5</text>
+        <rect x="408" y="522" width="527" height="10" rx="2" fill="#0F9D8A"/>
+        <text x="943" y="531" fill="#4FD6C2">8.5</text>
+        <rect x="408" y="535" width="589" height="10" rx="2" fill="#64748B"/>
+        <text x="1005" y="544" fill="#9AA7B6">9.5</text>
+      </g>
+
+      <!-- Row 6 -->
+      <g>
+        <text x="392" y="583" font-family="'IBM Plex Sans', 'Segoe UI', system-ui, sans-serif" fill="#EAF0F6" font-size="13" font-weight="700" text-anchor="end">Issues abiertos, navegador y UI web</text>
+        <text x="392" y="601" font-family="'IBM Plex Sans', 'Segoe UI', system-ui, sans-serif" fill="#9AA7B6" font-size="11" text-anchor="end">Sin agente, navegador ni panel propios</text>
+        <rect x="408" y="571" width="217" height="10" rx="2" fill="#2457E6"/>
+        <text x="633" y="580" fill="#7CA4FF" font-weight="600">3.5</text>
+        <rect x="408" y="584" width="589" height="10" rx="2" fill="#0F9D8A"/>
+        <text x="1005" y="593" fill="#4FD6C2">9.5</text>
+        <rect x="408" y="597" width="248" height="10" rx="2" fill="#64748B"/>
+        <text x="664" y="606" fill="#9AA7B6">4.0</text>
+      </g>
+
+      <!-- Row 7 -->
+      <g>
+        <text x="392" y="645" font-family="'IBM Plex Sans', 'Segoe UI', system-ui, sans-serif" fill="#EAF0F6" font-size="13" font-weight="700" text-anchor="end">Gasto USD/tokens y nube remota</text>
+        <text x="392" y="663" font-family="'IBM Plex Sans', 'Segoe UI', system-ui, sans-serif" fill="#9AA7B6" font-size="11" text-anchor="end">En modo online limita tiempo, no dólares</text>
+        <rect x="408" y="633" width="217" height="10" rx="2" fill="#2457E6"/>
+        <text x="633" y="642" fill="#7CA4FF" font-weight="600">3.5</text>
+        <rect x="408" y="646" width="570.4" height="10" rx="2" fill="#0F9D8A"/>
+        <text x="986.4" y="655" fill="#4FD6C2">9.2</text>
+        <rect x="408" y="659" width="124" height="10" rx="2" fill="#64748B"/>
+        <text x="540" y="668" fill="#9AA7B6">2.0</text>
+      </g>
+    </g>
+
+    <!-- Footer -->
+    <g id="footer">
+      <line x1="44" y1="718" x2="1076" y2="718" stroke="#253040" stroke-width="1"/>
+      <text x="44" y="741" fill="#EAF0F6" font-size="12" font-weight="500">Elige FreeShift para colas multi-CLI / modelos gratis en un VPS. Elige SWE-agent u OpenHands para issues abiertos, navegador y control de USD.</text>
+      <text x="44" y="760" font-family="'IBM Plex Mono', 'JetBrains Mono', Consolas, monospace" font-size="11" fill="#9AA7B6">Rúbrica cualitativa por arquitectura y valores por defecto · no es benchmark de pass rate · danielherrodri.tech</text>
+    </g>
+  </g>
+
+  <!-- Outer Hairline Border -->
+  <rect x="0.75" y="0.75" width="1118.5" height="778.5" rx="15.25" fill="none" stroke="#253040" stroke-width="1.5"/>
+</svg>

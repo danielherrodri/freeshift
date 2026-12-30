@@ -39,7 +39,8 @@ if [[ "$SANDBOX" == "1" ]]; then
     fi
     # Start a real sandbox the way the watchdog does: mounts, uid, git, agent CLI.
     agent_bin="$(render_runner "provider/some-model" "probe" "/relay/prompt.md" 2>/dev/null | awk '{print $1}')"
-    smoke="git rev-parse --verify -q HEAD >/dev/null && command -v ${agent_bin:-true} >/dev/null"
+    printf -v quoted_bin '%q' "${agent_bin:-true}"
+    smoke="git rev-parse --verify -q HEAD >/dev/null && command -v $quoted_bin >/dev/null"
     if out="$(bash -c "$(sandbox_wrap "$smoke")" 2>&1)"; then
       ok "sandbox starts, sees the repo and finds '${agent_bin}'"
     else
@@ -130,8 +131,15 @@ else
 fi
 
 if [[ -n "${RELAY_TELEGRAM_TOKEN:-}" && -n "${RELAY_TELEGRAM_CHAT:-}" ]]; then ok "telegram alerts on"; else warn "telegram alerts off (optional)"; fi
-for name in $SANDBOX_PASS_ENV; do
+_pass_envs=()
+_mounts=()
+if [[ -n "$SANDBOX_PASS_ENV" ]]; then read -r -a _pass_envs <<<"$SANDBOX_PASS_ENV"; fi
+if [[ -n "$SANDBOX_MOUNTS" ]]; then read -r -a _mounts <<<"$SANDBOX_MOUNTS"; fi
+for name in "${_pass_envs[@]}"; do
   case "$name" in *TELEGRAM*) bad "$name must not be passed into the sandbox" ;; esac
+done
+for m in "${_mounts[@]}"; do
+  case "$m" in *docker.sock*) bad "$m must not expose docker.sock to the sandbox" ;; esac
 done
 
 echo

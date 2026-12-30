@@ -12,8 +12,12 @@ IMAGE="${FREESHIFT_TEST_IMAGE:-freeshift-worker:latest}"
 pass() { printf 'ok   %s\n' "$*"; }
 fail() { printf 'FAIL %s\n' "$*"; exit 1; }
 
-if ! docker info >/dev/null 2>&1; then echo "skip: Docker is not available"; exit 0; fi
+if ! docker info >/dev/null 2>&1; then
+  if [[ "${FREESHIFT_REQUIRE_DOCKER:-0}" == "1" ]]; then fail "Docker is required (FREESHIFT_REQUIRE_DOCKER=1)"; fi
+  echo "skip: Docker is not available"; exit 0
+fi
 if ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
+  if [[ "${FREESHIFT_REQUIRE_DOCKER:-0}" == "1" ]]; then fail "image $IMAGE is required (FREESHIFT_REQUIRE_DOCKER=1)"; fi
   echo "skip: image $IMAGE not built (docker build -f docker/Dockerfile.worker -t $IMAGE .)"; exit 0
 fi
 
