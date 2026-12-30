@@ -23,12 +23,13 @@ fi
 # the agent writes in the repo config; sanitize_git (below) removes the keys
 # this list cannot express (filter.*, diff.*, merge.*, credential.*...).
 # ---------------------------------------------------------------------------
-export GIT_CONFIG_COUNT=5
+export GIT_CONFIG_COUNT=6
 export "GIT_CONFIG_KEY_0=core.hooksPath" "GIT_CONFIG_VALUE_0=/dev/null"
 export GIT_CONFIG_KEY_1=core.fsmonitor GIT_CONFIG_VALUE_1=false
 export "GIT_CONFIG_KEY_2=commit.gpgSign" "GIT_CONFIG_VALUE_2=false"
 export GIT_CONFIG_KEY_3=tag.gpgSign GIT_CONFIG_VALUE_3=false
 export GIT_CONFIG_KEY_4=core.pager GIT_CONFIG_VALUE_4=cat
+export GIT_CONFIG_KEY_5=protocol.ext.allow GIT_CONFIG_VALUE_5=never
 
 # ---------------------------------------------------------------------------
 # Defaults.
@@ -401,19 +402,24 @@ guard_clone() {
 sanitize_git() {
   local root="$1" gitdir key
   gitdir="$(git -C "$root" rev-parse --absolute-git-dir 2>/dev/null)" || return 0
+  # Reject a symlinked .git/config before reading or rewriting it.
+  if [[ -L "$gitdir/config" ]]; then
+    rm -f "$gitdir/config" 2>/dev/null || true
+    git -C "$root" config --local core.repositoryformatversion 0 2>/dev/null || true
+  fi
   # Hooks: the samples are useless to the relay and a planted hook is hostile.
   rm -rf "$gitdir/hooks" 2>/dev/null || true
   mkdir -p "$gitdir/hooks" 2>/dev/null || true
   # include/includeIf first is irrelevant here (one pass removes them all), but
   # they can pull every other key back in from a file the agent chose.
-  local pattern='^(alias|filter|diff|merge|pager|interactive|gpg|credential|uploadpack|include|includeIf)\.|^(core\.hooksPath|core\.fsmonitor|core\.sshCommand|core\.pager|core\.editor|core\.askPass|core\.attributesFile|commit\.gpgSign|tag\.gpgSign|sequence\.editor|extensions\.worktreeConfig)$'
+  local pattern='^(alias|filter|diff|merge|pager|interactive|gpg|credential|uploadpack|receivepack|protocol|include|includeIf)\.|^remote\..*\.(uploadpack|receivepack|proxy|proxyAuthMethod|vcs)$|^(core\.hooksPath|core\.fsmonitor|core\.fsmonitorHookVersion|core\.sshCommand|core\.gitProxy|core\.alternateRefsCommand|core\.pager|core\.editor|core\.askPass|core\.attributesFile|commit\.gpgSign|tag\.gpgSign|sequence\.editor|extensions\.worktreeConfig)$'
   while read -r key; do
     [[ -n "$key" ]] || continue
     git -C "$root" config --local --unset-all "$key" 2>/dev/null || true
-  done < <(git -C "$root" config --local --list 2>/dev/null | sed -n 's/^\([^=]*\)=.*/\1/p' | grep -E "$pattern" || true)
+  done < <(git -C "$root" config --local --list 2>/dev/null | sed -n 's/^\([^=]*\)=.*/\1/p' | grep -iE "$pattern" || true)
   # extensions.worktreeConfig makes git read config.worktree too; the relay
   # clones never need it.
-  if [[ -f "$gitdir/config.worktree" ]]; then rm -f "$gitdir/config.worktree"; fi
+  if [[ -f "$gitdir/config.worktree" || -L "$gitdir/config.worktree" ]]; then rm -f "$gitdir/config.worktree"; fi
   return 0
 }
 
@@ -612,8 +618,18 @@ sandbox_wrap() {
     args+=(--tmpfs "/work/$rel_state")
   fi
   local m name
-  for m in $SANDBOX_MOUNTS; do args+=(-v "$m"); done
-  for name in $SANDBOX_PASS_ENV; do args+=(-e "$name"); done
+  local -a _mounts=() _envs=()
+  if [[ -n "$SANDBOX_MOUNTS" ]]; then read -r -a _mounts <<<"$SANDBOX_MOUNTS"; fi
+  if [[ -n "$SANDBOX_PASS_ENV" ]]; then read -r -a _envs <<<"$SANDBOX_PASS_ENV"; fi
+  for m in "${_mounts[@]}"; do
+    [[ -n "$m" ]] || continue
+    if [[ "$m" == *docker.sock* ]]; then die "refusing to mount docker.sock into the sandbox"; fi
+    args+=(-v "$m")
+  done
+  for name in "${_envs[@]}"; do
+    [[ -n "$name" ]] || continue
+    args+=(-e "$name")
+  done
   args+=("$SANDBOX_IMAGE" bash -lc "$inner")
   printf '%q ' "${args[@]}"
 }

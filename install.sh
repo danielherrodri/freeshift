@@ -2,10 +2,11 @@
 # freeshift installer: adds freeshift to the git project you run it in.
 #
 #   cd ~/projects/myapp
-#   curl -fsSL https://raw.githubusercontent.com/danielherrodri/freeshift/main/install.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/danielherrodri/freeshift/v0.3.0/install.sh | bash -s -- --version v0.3.0
 #
 # Options (after `bash -s --` when piped):
 #   --version vX.Y.Z   install that release instead of main
+#   --sha256 HEX       require the downloaded archive to match this SHA-256
 #   --dir PATH         where to put it, relative to the repo root (default ops/relay)
 #   --update           refresh the code in an existing install; your models.conf,
 #                      relay.env, queue, specs and state are never touched
@@ -15,21 +16,53 @@
 # shellcheck shell=bash
 set -o errexit -o nounset -o pipefail
 
+_FREESHIFT_TMP=""
+_cleanup_tmp() {
+  [[ -z "${_FREESHIFT_TMP:-}" ]] || rm -rf "$_FREESHIFT_TMP"
+}
+
+sha256_file() {
+  local path="$1"
+  if command -v sha256sum >/dev/null; then
+    sha256sum "$path" | awk '{print tolower($1)}'
+  elif command -v shasum >/dev/null; then
+    shasum -a 256 "$path" | awk '{print tolower($1)}'
+  elif command -v python3 >/dev/null; then
+    python3 -I -c 'import hashlib, sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' "$path"
+  else
+    echo "freeshift: sha256sum, shasum, or python3 is required for --sha256" >&2
+    return 1
+  fi
+}
+
 # Everything runs from main(), so a download cut short runs nothing.
 main() {
   local repo="danielherrodri/freeshift"
-  local version="main" dir="ops/relay" update=0 examples=1
+  local version="main" dir="ops/relay" expected_sha="" update=0 examples=1
 
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --version) version="${2:?--version needs a value}"; shift 2 ;;
+      --sha256) expected_sha="${2:?--sha256 needs a value}"; shift 2 ;;
       --dir) dir="${2:?--dir needs a value}"; shift 2 ;;
       --update) update=1; shift ;;
       --no-examples) examples=0; shift ;;
-      -h|--help) sed -n '2,14p' "${BASH_SOURCE[0]:-/dev/null}" 2>/dev/null || true; return 0 ;;
+      -h|--help) sed -n '2,15p' "${BASH_SOURCE[0]:-/dev/null}" 2>/dev/null || true; return 0 ;;
       *) echo "freeshift: unknown option $1" >&2; return 1 ;;
     esac
   done
+
+  if ! [[ "$version" =~ ^[A-Za-z0-9._-]+$ ]] || [[ "$version" == "." || "$version" == ".." ]]; then
+    echo "freeshift: invalid --version '$version'" >&2
+    return 1
+  fi
+  if [[ -n "$expected_sha" ]]; then
+    expected_sha="$(printf '%s' "$expected_sha" | tr '[:upper:]' '[:lower:]')"
+    if ! [[ "$expected_sha" =~ ^[0-9a-f]{64}$ ]]; then
+      echo "freeshift: --sha256 must be a 64-character hex digest" >&2
+      return 1
+    fi
+  fi
 
   command -v git >/dev/null || { echo "freeshift: git is required" >&2; return 1; }
   local root
@@ -50,21 +83,57 @@ main() {
     return 1
   fi
 
-  # Source: a local checkout (FREESHIFT_SRC, used by the tests) or the GitHub tarball.
-  local tmp src
-  tmp="$(mktemp -d)"
-  # shellcheck disable=SC2064
-  trap "rm -rf '$tmp'" EXIT
+  # Source: a local checkout (FREESHIFT_SRC, used by the tests) or the GitHub archive.
+  local src archive="" actual_sha=""
+  _FREESHIFT_TMP="$(mktemp -d)"
+  trap _cleanup_tmp EXIT
   if [[ -n "${FREESHIFT_SRC:-}" ]]; then
-    src="$FREESHIFT_SRC"
+    if [[ -n "$expected_sha" ]]; then
+      if [[ -f "$FREESHIFT_SRC" ]]; then
+        actual_sha="$(sha256_file "$FREESHIFT_SRC")"
+        if [[ "$actual_sha" != "$expected_sha" ]]; then
+          echo "freeshift: SHA-256 mismatch (expected $expected_sha, got $actual_sha)" >&2
+          return 1
+        fi
+        tar -xzf "$FREESHIFT_SRC" -C "$_FREESHIFT_TMP"
+        src="$(find "$_FREESHIFT_TMP" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
+      else
+        echo "freeshift: --sha256 requires a tarball archive when FREESHIFT_SRC is set" >&2
+        return 1
+      fi
+    elif [[ -f "$FREESHIFT_SRC" ]]; then
+      tar -xzf "$FREESHIFT_SRC" -C "$_FREESHIFT_TMP"
+      src="$(find "$_FREESHIFT_TMP" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
+    else
+      src="$FREESHIFT_SRC"
+    fi
   else
     command -v curl >/dev/null || { echo "freeshift: curl is required" >&2; return 1; }
     command -v tar >/dev/null || { echo "freeshift: tar is required" >&2; return 1; }
-    local ref="refs/heads/main"
-    [[ "$version" == main ]] || ref="refs/tags/$version"
+    archive="$_FREESHIFT_TMP/freeshift.tar.gz"
     echo "freeshift: downloading $repo@$version"
-    curl -fsSL "https://github.com/$repo/archive/$ref.tar.gz" | tar -xzf - -C "$tmp"
-    src="$(find "$tmp" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
+    if [[ "$version" == "main" ]]; then
+      curl -fsSL "https://github.com/$repo/archive/refs/heads/main.tar.gz" -o "$archive"
+    else
+      local bundle_url="https://github.com/$repo/releases/download/$version/freeshift-$version-bundle.tar.gz"
+      local tag_url="https://github.com/$repo/archive/refs/tags/$version.tar.gz"
+      if ! curl -fsSL "$bundle_url" -o "$archive" 2>/dev/null; then
+        if [[ -n "$expected_sha" ]]; then
+          echo "freeshift: failed to download immutable release bundle $bundle_url" >&2
+          return 1
+        fi
+        curl -fsSL "$tag_url" -o "$archive"
+      fi
+    fi
+    if [[ -n "$expected_sha" ]]; then
+      actual_sha="$(sha256_file "$archive")"
+      if [[ "$actual_sha" != "$expected_sha" ]]; then
+        echo "freeshift: SHA-256 mismatch (expected $expected_sha, got $actual_sha)" >&2
+        return 1
+      fi
+    fi
+    tar -xzf "$archive" -C "$_FREESHIFT_TMP"
+    src="$(find "$_FREESHIFT_TMP" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
   fi
   [[ -f "$src/relay/watchdog.sh" ]] || { echo "freeshift: download did not contain relay/" >&2; return 1; }
 

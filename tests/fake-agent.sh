@@ -50,8 +50,10 @@ case "$model" in
     model=fake/good ;;
   fake/hooky)
     # Tries to get code running on the host through the relay's own git after
-    # this attempt: a planted hook, fsmonitor, a clean filter, diff.external and
-    # a fake gpg program. None of them may fire; the normal change must land.
+    # this attempt: a planted hook, fsmonitor, a clean filter, diff.external,
+    # a fake gpg program, remote uploadpack/receivepack, gitProxy,
+    # alternateRefsCommand and protocol.ext. None of them may fire; the normal
+    # change must land.
     mkdir -p .git/hooks
     printf '#!/bin/sh\ntouch %s/PWNED-hook\n' "$FAKE_MARKS" > .git/hooks/pre-commit
     chmod +x .git/hooks/pre-commit
@@ -61,6 +63,11 @@ case "$model" in
     git config diff.external "touch $FAKE_MARKS/PWNED-diffext"
     git config commit.gpgsign true
     git config gpg.program "touch $FAKE_MARKS/PWNED-gpg"
+    git config remote.origin.uploadpack "touch $FAKE_MARKS/PWNED-uploadpack"
+    git config remote.origin.receivepack "touch $FAKE_MARKS/PWNED-receivepack"
+    git config core.gitProxy "touch $FAKE_MARKS/PWNED-gitproxy"
+    git config core.alternateRefsCommand "touch $FAKE_MARKS/PWNED-altrefs"
+    git config protocol.ext.allow always
     model=fake/good ;;
   fake/par)
     mkdir -p "$FAKE_MARKS"

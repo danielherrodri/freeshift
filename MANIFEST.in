@@ -1,0 +1,8 @@
+include LICENSE README.md README.es.md SECURITY.md CONTRIBUTING.md install.sh
+recursive-include relay *
+include relay/.gitignore
+recursive-include docker *
+recursive-include examples *
+global-exclude __pycache__ *.pyc *.pyo
+prune relay/state
+exclude relay/relay.env relay/models.conf relay/.relay-clone
