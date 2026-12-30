@@ -221,3 +221,13 @@ if check_disk_space 2>/dev/null; then echo "FAIL check_disk_space did not fail o
 export RELAY_MIN_DISK_MB=1
 check_disk_space || { echo "FAIL check_disk_space failed on 1MB threshold"; exit 1; }
 echo "ok   check_disk_space enforces RELAY_MIN_DISK_MB"
+
+# --- sandbox_wrap refuses docker.sock mounts -------------------------------
+if (
+  export SANDBOX=1
+  export SANDBOX_MOUNTS="/var/run/docker.sock:/var/run/docker.sock"
+  sandbox_wrap "true" >/dev/null 2>&1
+); then
+  echo "FAIL sandbox_wrap allowed docker.sock mount"; exit 1
+fi
+echo "ok   sandbox_wrap refuses docker.sock mount"

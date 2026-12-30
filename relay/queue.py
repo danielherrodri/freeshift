@@ -24,7 +24,10 @@ from __future__ import annotations
 import argparse
 import contextlib
 import datetime as dt
-import fcntl
+try:
+    import fcntl
+except ImportError:  # Windows fallback for queue inspection commands
+    fcntl = None
 import json
 import os
 import re
@@ -88,21 +91,22 @@ def tasks_by_id(data: dict) -> dict[str, dict]:
 @contextlib.contextmanager
 def locked_status():
     STATE.mkdir(parents=True, exist_ok=True)
-    lock = open(STATE / ".lock", "w")
-    fcntl.flock(lock, fcntl.LOCK_EX)
-    try:
-        status = json.loads(STATUS.read_text()) if STATUS.exists() else {}
-        yield status
-        tmp = STATUS.with_suffix(".tmp")
-        tmp.write_text(json.dumps(status, indent=2, sort_keys=True) + "\n", encoding="utf-8", newline="\n")
-        tmp.replace(STATUS)
-    finally:
-        fcntl.flock(lock, fcntl.LOCK_UN)
-        lock.close()
+    with open(STATE / ".lock", "w", encoding="utf-8") as lock:
+        if fcntl is not None:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            status = json.loads(STATUS.read_text(encoding="utf-8")) if STATUS.exists() else {}
+            yield status
+            tmp = STATUS.with_suffix(".tmp")
+            tmp.write_text(json.dumps(status, indent=2, sort_keys=True) + "\n", encoding="utf-8", newline="\n")
+            tmp.replace(STATUS)
+        finally:
+            if fcntl is not None:
+                fcntl.flock(lock, fcntl.LOCK_UN)
 
 
 def read_status() -> dict:
-    return json.loads(STATUS.read_text()) if STATUS.exists() else {}
+    return json.loads(STATUS.read_text(encoding="utf-8")) if STATUS.exists() else {}
 
 
 def state_of(status: dict, tid: str) -> str:
@@ -353,13 +357,15 @@ def cmd_reset(_args) -> int:
     if cooldown.exists():
         STATE.mkdir(parents=True, exist_ok=True)
         with open(STATE / ".cooldown.lock", "w", encoding="utf-8") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
+            if fcntl is not None:
+                fcntl.flock(lock, fcntl.LOCK_EX)
             try:
                 if cooldown.is_file():
                     cooldown.unlink()
                     print("model cooldown cleared")
             finally:
-                fcntl.flock(lock, fcntl.LOCK_UN)
+                if fcntl is not None:
+                    fcntl.flock(lock, fcntl.LOCK_UN)
     return 0
 
 

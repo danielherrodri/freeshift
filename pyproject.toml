@@ -1,0 +1,43 @@
+[build-system]
+requires = ["setuptools>=77.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "freeshift"
+dynamic = ["version"]
+description = "A night shift for coding agents: test-gated task queue, model-pool fallback on 429, Docker sandbox, and offline local-model lab."
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = []
+authors = [{ name = "Daniel Rodriguez Herrera" }]
+license = "MIT"
+license-files = ["LICENSE"]
+keywords = ["ai-agents", "coding-agents", "automation", "docker", "opencode", "cli", "devops"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Software Development :: Build Tools",
+]
+
+[project.urls]
+Homepage = "https://github.com/danielherrodri/freeshift"
+Repository = "https://github.com/danielherrodri/freeshift"
+Issues = "https://github.com/danielherrodri/freeshift/issues"
+Documentation = "https://github.com/danielherrodri/freeshift#readme"
+
+[project.scripts]
+freeshift = "freeshift.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["freeshift*"]
+
+[tool.setuptools.dynamic]
+version = { attr = "freeshift.VERSION" }

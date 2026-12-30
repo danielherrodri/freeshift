@@ -4,3 +4,8 @@ relay/models.conf
 relay/.relay-clone
 __pycache__/
 *.pyc
+dist/
+dist-pypi/
+build/
+*.egg-info/
+freeshift/_bundled/
