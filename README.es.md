@@ -1,4 +1,4 @@
-# freeshift
+# FreeShift — CLI de turno nocturno para agentes de código
 
 [![ci](https://github.com/danielherrodri/freeshift/actions/workflows/ci.yml/badge.svg)](https://github.com/danielherrodri/freeshift/actions/workflows/ci.yml)
 [![release](https://img.shields.io/github/v/release/danielherrodri/freeshift)](https://github.com/danielherrodri/freeshift/releases/latest)
@@ -6,7 +6,9 @@
 [![ghcr.io](https://img.shields.io/badge/ghcr.io-freeshift--worker-2496ed?logo=docker&logoColor=white)](https://github.com/danielherrodri/freeshift/pkgs/container/freeshift-worker)
 [![licencia: MIT](https://img.shields.io/badge/licencia-MIT-blue.svg)](LICENSE)
 
-**Un turno nocturno para agentes de código.** Escribes una cola de tareas
+**Enlaces:** [PyPI](https://pypi.org/project/freeshift/) · [danielherrodri.tech](https://danielherrodri.tech/) · [Changelog](https://github.com/danielherrodri/freeshift/releases)
+
+**FreeShift es un CLI de turno nocturno para agentes de código.** Escribes una cola de tareas
 pequeñas y especificadas. freeshift las trabaja de noche en un VPS, un commit por
 tarea, rotando entre un grupo de modelos (gratuitos), y solo conserva un cambio
 cuando pasan tus propias pruebas. En la mañana revisas una rama y fusionas lo que
