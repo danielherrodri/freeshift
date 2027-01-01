@@ -16,11 +16,10 @@ te sirva.
 
 [English](README.md)
 
-**Piloto local desde el repositorio.** [Prueba dos correcciones en cadena con un modelo local](docs/offline.es.md). El modelo trabaja sin red ni API de pago. El resultado es un parche para revisión. Una tarea humana requiere `done` incluso si se omite una dependencia intermedia.
+![Demo de freeshift: un modelo sin cuota se salta sin gastar intento, un cambio que no pasa las pruebas se descarta y cada tarea que pasa queda como un commit en relay/v1.](docs/demo.svg)
 
-**Desarrollo en varios archivos.** [Ejecuta F19, la tarea de informes de FreeShift](docs/report.md#ejecutar-f19). Un modelo local escribe funciones y pruebas en un laboratorio privado. FreeShift verifica el resultado con casos independientes y espera la revisión humana.
-
-**Autodesarrollo local.** [Reconstruye 18 funciones de FreeShift y sus pruebas](docs/self-improvement.md#ejecutar-la-cola-local) con pesos verificados, reanudación y revisión local.
+<sub>Grabado con [`demo/run.sh`](demo/run.sh) usando un agente de prueba, sin modelo ni llave de API. Córrelo tú en unos 10 segundos (Linux o WSL2, requiere `git`, `python3`, `flock`):
+`git clone https://github.com/danielherrodri/freeshift && bash freeshift/demo/run.sh`</sub>
 
 ![Cómo funciona freeshift: en la tarde escribes una cola; de noche un agente en un sandbox de Docker programa cada tarea y tus pruebas deciden; si pasan queda un commit en relay/v1, si fallan se descarta y prueba el siguiente modelo; en la mañana revisas y fusionas.](docs/freeshift-flow.svg)
 
@@ -56,6 +55,14 @@ y otras. freeshift es a propósito más chico y más estricto:
 ![Comparativa honesta entre FreeShift v0.3, SWE-agent / OpenHands y bucles Ralph / cron en 8 dimensiones de turnos nocturnos](docs/freeshift-comparison.es.svg)
 
 Usa **FreeShift** cuando quieras una cola desatendida multi-CLI o de modelos gratuitos en un VPS pequeño, con `verify_cmd` estricto y un commit limpio por tarea. Usa **SWE-agent** u **OpenHands** cuando necesites un agente que descomponga issues abiertos por sí solo, controle un navegador headless o UI web, corra en sandboxes cloud remotos o mida gasto en dólares/tokens. Usa un bucle **Ralph / cron** crudo solo si arrancar sin redactar specs pesa más que el aislamiento o sobrevivir a `429`.
+
+## Modelos locales (experimental)
+
+**Piloto local desde el repositorio.** [Prueba dos correcciones en cadena con un modelo local](docs/offline.es.md). El modelo trabaja sin red ni API de pago. El resultado es un parche para revisión. Una tarea humana requiere `done` incluso si se omite una dependencia intermedia.
+
+**Desarrollo en varios archivos.** [Ejecuta F19, la tarea de informes de FreeShift](docs/report.md#ejecutar-f19). Un modelo local escribe funciones y pruebas en un laboratorio privado. FreeShift verifica el resultado con casos independientes y espera la revisión humana.
+
+**Autodesarrollo local.** [Reconstruye 18 funciones de FreeShift y sus pruebas](docs/self-improvement.md#ejecutar-la-cola-local) con pesos verificados, reanudación y revisión local.
 
 ## Arranque rápido
 
