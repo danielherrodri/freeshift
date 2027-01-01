@@ -15,11 +15,10 @@ pass. In the morning you review one branch and merge what you like.
 
 [Español](README.es.md)
 
-**Offline pilot (source checkout).** [Let a local model fix two FreeShift queue bugs and stop for review](docs/offline.md). No model API, no container network, no automatic publication. Human dependencies now require `done`, including indirect dependencies.
+![freeshift demo: an out-of-quota model is skipped without spending an attempt, a change that fails the tests is thrown away, and each passing task becomes one commit on relay/v1.](docs/demo.svg)
 
-**Multi-file development.** [Run FreeShift's F19 reporting feature with a local model](docs/report.md). The worker builds Python functions and tests in a private lab, verifies them against independent cases and stops for review.
-
-**Build the worker locally.** [Rebuild 18 FreeShift policy functions and tests](docs/self-improvement.md) with pinned weights, resumable snapshots and a local review gate.
+<sub>Recorded from [`demo/run.sh`](demo/run.sh) with a stand-in agent, so no model or API key is involved. Run it yourself in about 10 seconds (Linux or WSL2, needs `git`, `python3`, `flock`):
+`git clone https://github.com/danielherrodri/freeshift && bash freeshift/demo/run.sh`</sub>
 
 ![How freeshift works: you write a queue in the evening; overnight an agent in a Docker sandbox codes each task and your tests decide; a pass becomes one commit on relay/v1, a fail is discarded and the next model tries; in the morning you review and merge.](docs/freeshift-flow.svg)
 
@@ -53,6 +52,14 @@ and others. freeshift is deliberately smaller and stricter:
 ![Honest comparison of FreeShift v0.3 vs. SWE-agent / OpenHands vs. Ralph / cron loops across 8 overnight agent dimensions](docs/freeshift-comparison.svg)
 
 Use **FreeShift** when you want an unattended multi-CLI or free-model queue on a small VPS with strict `verify_cmd` gating and one clean commit per task. Use **SWE-agent** or **OpenHands** when you need an agent that decomposes open-ended issues on its own, drives a headless browser or web UI, runs on remote cloud sandboxes, or meters token spend in dollars. Use a raw **Ralph / cron loop** only when zero upfront task specs matter more than isolation or `429` survival.
+
+## Local models (experimental)
+
+**Offline pilot (source checkout).** [Let a local model fix two FreeShift queue bugs and stop for review](docs/offline.md). No model API, no container network, no automatic publication. Human dependencies now require `done`, including indirect dependencies.
+
+**Multi-file development.** [Run FreeShift's F19 reporting feature with a local model](docs/report.md). The worker builds Python functions and tests in a private lab, verifies them against independent cases and stops for review.
+
+**Build the worker locally.** [Rebuild 18 FreeShift policy functions and tests](docs/self-improvement.md) with pinned weights, resumable snapshots and a local review gate.
 
 ## Quickstart
 

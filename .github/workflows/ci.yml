@@ -24,7 +24,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: shellcheck
-        run: shellcheck -x -S warning install.sh relay/*.sh tests/*.sh
+        run: shellcheck -x -S warning install.sh relay/*.sh tests/*.sh demo/*.sh
       - name: installer
         run: bash tests/test_install.sh
       - name: runner placeholders & hardening
@@ -47,6 +47,12 @@ jobs:
         run: bash tests/e2e.sh
       - name: end to end, parallel mode (fake agent, no docker)
         run: bash tests/e2e-parallel.sh
+      - name: README demo still runs
+        run: |
+          out="$(bash demo/run.sh)"
+          printf '%s\n' "$out"
+          grep -q 'not counted as a failure' <<<"$out"
+          grep -q 'T02: Add sub' <<<"$out"
 
   docker:
     runs-on: ubuntu-latest
